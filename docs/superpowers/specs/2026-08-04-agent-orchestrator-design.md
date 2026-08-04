@@ -86,6 +86,8 @@ interface Session {
   orchestrator: 'claude'       // v1 cố định
   profileIds: string[]
   claudeSessionId?: string     // bắt từ event init của SDK, dùng để resume
+  // running = runner đang xử lý một lượt; idle = không có lượt đang chạy
+  // (kể cả khi runner chưa được nạp); failed = runner chết vì lỗi
   status: 'running' | 'idle' | 'failed'
   createdAt: string            // ISO
 }
@@ -119,6 +121,8 @@ WebSocket `/ws?session=<id>` — engine đẩy:
 { scope: 'status', session?: Session, workerSession?: WorkerSession }
 ```
 Mọi event đều ghi JSONL trước khi broadcast (đĩa là source of truth, WS chỉ là notify).
+`seq` là số thứ tự tăng dần **trong từng file transcript** (orchestrator.jsonl hoặc
+workers/<id>.jsonl) — UI dùng `after=<seq>` để đọc bù đúng phần hụt của từng scope.
 
 ### 5.2 Orchestrator Runner
 
@@ -154,6 +158,7 @@ Nguyên tắc:
 In-process qua `createSdkMcpServer` (không cần process riêng). Đúng 2 tools:
 
 - **`dispatch_task({ profile, task, worker_session_id? })`** — blocking.
+  - `profile` = **name** của WorkerProfile đúng như liệt kê trong brief (không phải id).
   - Không có `worker_session_id` → tạo WorkerSession mới.
   - Có → resume đúng `cursorChatId` của WorkerSession đó.
   - Trả `{ report: string, worker_session_id: string }` khi worker chạy xong
