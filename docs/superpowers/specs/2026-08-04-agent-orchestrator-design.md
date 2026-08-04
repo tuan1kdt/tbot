@@ -11,7 +11,8 @@ Orchestrator được cấp tool để giao việc (explore, code, test, audit..
 theo dõi kết quả, gửi follow-up vào cùng worker session hoặc tạo worker session mới.
 Người dùng chat với orchestrator và xem live transcript của từng worker.
 
-**Kịch bản nghiệm thu v1:** Tạo session trên một repo với profile "Cursor Explorer" →
+**Kịch bản nghiệm thu v1:** Đăng ký project trỏ vào một repo, tạo session trong
+project đó với profile "Cursor Explorer" →
 chat "tìm hiểu auth flow của repo này" → Claude dispatch xuống Cursor → transcript Cursor
 chạy live trên panel phải → Claude tổng hợp báo cáo lại → người dùng hỏi tiếp →
 Claude gửi follow-up vào đúng worker session cũ (cùng chatId).
@@ -27,6 +28,7 @@ Claude gửi follow-up vào đúng worker session cũ (cùng chatId).
 | Định nghĩa đội hình | Worker profiles tự do (name + harness + description), tái dùng giữa các session |
 | Permissions | Full-auto (YOLO) cho cả orchestrator lẫn worker |
 | Cơ chế giao việc | MCP server inject vào orchestrator (Approach A) |
+| Quản lý project | Project là thực thể hạng nhất (name + dir + defaultProfileIds); sidebar nhóm session theo project |
 
 Phiên bản CLI trên máy tại thời điểm thiết kế: `claude` 2.1.220, `cursor-agent` 2026.07.09.
 
@@ -59,10 +61,11 @@ Mọi client tương lai (desktop shell, mobile/PWA) đều dùng chung API này
 
 ## 4. Data model
 
-Ba thực thể, lưu file phẳng (không database — dễ đọc, dễ debug, không migration):
+Bốn thực thể, lưu file phẳng (không database — dễ đọc, dễ debug, không migration):
 
 ```
 ~/.tbot/
+├── projects.json                     # Project[]
 ├── profiles.json                     # WorkerProfile[]
 └── sessions/<sessionId>/
     ├── session.json                  # Session + WorkerSession[] metadata
@@ -71,6 +74,13 @@ Ba thực thể, lưu file phẳng (không database — dễ đọc, dễ debug,
 ```
 
 ```ts
+interface Project {
+  id: string
+  name: string                 // "tbot", "scanner"...
+  dir: string                  // đường dẫn gốc — cwd cho orchestrator và mọi worker
+  defaultProfileIds: string[]  // đội hình pre-tick khi tạo session mới trong project
+}
+
 interface WorkerProfile {
   id: string
   name: string                 // "Cursor Explorer"
@@ -82,7 +92,7 @@ interface WorkerProfile {
 interface Session {
   id: string
   title: string
-  projectDir: string           // cwd cho orchestrator và mọi worker
+  projectId: string            // engine resolve → Project.dir khi spawn
   orchestrator: 'claude'       // v1 cố định
   profileIds: string[]
   claudeSessionId?: string     // bắt từ event init của SDK, dùng để resume
@@ -109,8 +119,9 @@ interface WorkerSession {
 Hono + `ws`, mặc định port **4700**, chỉ bind localhost.
 
 REST:
+- `GET/POST/PUT/DELETE /api/projects` — CRUD Project (validate `dir` tồn tại khi tạo/sửa)
 - `GET/POST/PUT/DELETE /api/profiles` — CRUD WorkerProfile
-- `GET /api/sessions`, `POST /api/sessions` (body: title, projectDir, profileIds), `DELETE /api/sessions/:id`
+- `GET /api/sessions`, `POST /api/sessions` (body: title, projectId, profileIds), `DELETE /api/sessions/:id`
 - `POST /api/sessions/:id/messages` (body: text) — đẩy message người dùng vào orchestrator; tự khởi động/resume runner nếu session chưa chạy
 - `GET /api/sessions/:id/transcript?scope=orchestrator|worker&workerSessionId=...&after=<seq>` — đọc lại transcript (UI dùng khi mở session cũ hoặc sau khi WS đứt)
 
@@ -130,7 +141,7 @@ Mỗi session đang mở = một vòng `query()` của `@anthropic-ai/claude-age
 
 - **Streaming input mode:** input là AsyncIterable; message mới từ REST được push vào
   queue → hội thoại nhiều lượt trong cùng một process.
-- Options: `cwd: projectDir`, `permissionMode: 'bypassPermissions'`,
+- Options: `cwd: <Project.dir>` (resolve từ `session.projectId`), `permissionMode: 'bypassPermissions'`,
   `resume: claudeSessionId` (khi mở lại session), `mcpServers: { tbot: <in-process server> }`,
   `systemPrompt: { type: 'preset', preset: 'claude_code', append: <ORCHESTRATOR BRIEF> }`.
 - Bắt `session_id` từ system init message → lưu vào `session.json`.
@@ -205,13 +216,14 @@ với partial transcript để Claude tự quyết.
 
 React + Vite + Tailwind. Ba khu vực:
 
-- **Sidebar trái:** danh sách session (status dot) + New Session
-  (nhập `projectDir` — có gợi ý các dir dùng gần đây, tick worker profiles).
+- **Sidebar trái:** session nhóm theo project (collapse/expand, status dot) + New Session:
+  chọn project từ danh sách (hoặc đăng ký project mới ngay tại form — name + dir),
+  worker profiles pre-tick theo `defaultProfileIds` của project, chỉnh được trước khi tạo.
 - **Khung giữa — chat orchestrator:** markdown streaming; tool call hiển thị chip gọn;
   riêng `dispatch_task` hiển thị card "→ Cursor Explorer: <task>" bấm vào focus panel worker.
 - **Panel phải — workers:** mỗi WorkerSession một tab; live transcript auto-scroll
   (text + tool events); badge trạng thái running/idle/failed.
-- **Trang Profiles:** CRUD worker profile.
+- **Trang cấu hình:** CRUD projects (name, dir, default profiles) + CRUD worker profiles.
 
 WS đứt → tự reconnect, fetch lại phần transcript hụt qua REST (`after=<seq>`).
 
@@ -223,6 +235,7 @@ WS đứt → tự reconnect, fetch lại phần transcript hụt qua REST (`aft
 | Engine restart | Orchestrator process chết theo; mở lại session → resume bằng `claudeSessionId`; worker đang chạy dở đánh dấu `failed`; transcript nguyên vẹn trên đĩa |
 | WS đứt | UI reconnect + đọc bù transcript qua REST |
 | CLI không tồn tại / chưa login | Engine kiểm tra `command -v` khi khởi động session, báo lỗi rõ trên UI |
+| Project.dir không còn tồn tại | Engine kiểm tra khi khởi động session, báo lỗi rõ trên UI |
 
 ## 8. Testing
 
