@@ -3,7 +3,7 @@
   "start": "coder",
   "agents": {
     "coder": {
-      "harness": "claude-code",
+      "harness": "cursor",
       "prompt_template": "prompts/coder.md",
       "response_schema": "../../schemas/responses/coder.json"
     },

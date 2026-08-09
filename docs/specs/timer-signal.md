@@ -49,34 +49,59 @@ Acceptance criteria:
 - A config file using neither new field (e.g. `examples/critic-loop.json`)
   still loads unchanged.
 
-## Milestone B — interpreter support
+## Milestone B1 — interpreter support for wait edges
 
 In `internal/workflow` (determinism rules apply — see
 `docs/architecture.md`):
 
-1. **Wait edges**: when the resolved edge has `Wait` set, the interpreter
-   calls `workflow.Sleep(ctx, wait)` before invoking `edge.To`. The sleep
-   happens after the loop-budget check/increment (a wait edge with
-   `loop: true` still consumes loop budget).
-2. **Signal edges**: when the resolved edge has `Signal` set, the workflow
-   parks: `State.Phase` becomes `"waiting_signal"`, and it races
-   `workflow.GetSignalChannel(ctx, edge.Signal)` against a timer of
-   `budgets.signal_timeout` using a `workflow.Selector` — mirror the
-   existing `pauseForHuman` structure. If the signal wins, its string
-   payload is threaded into the next agent's prompt via a new
-   `PromptParams.SignalPayload` field (add `{{if .SignalPayload}}` support
-   nowhere — templates opt in themselves), and the run proceeds to
-   `edge.To`. If the timer wins, the run ends with outcome `ESCALATED`.
-3. `GetState` must reflect the park: phase `"waiting_signal"` and the
-   signal name being waited on (add a field to `State`).
+When the resolved edge has `Wait` set, the interpreter calls
+`workflow.Sleep(ctx, wait)` before invoking `edge.To`. The sleep happens
+after the loop-budget check/increment (a wait edge with `loop: true` still
+consumes loop budget). Parse the duration once, next to where the edge is
+resolved; a parse failure is impossible for a validated config but must
+still surface as a workflow error, not a panic — mirror how Run handles
+`need_info_timeout`.
+
+Do NOT implement signal edges in this milestone. If the interpreter
+encounters an edge with `Signal` set, it must end the run `FAILED` with a
+message saying signal edges are not implemented yet (this placeholder is
+replaced in Milestone B2).
 
 Acceptance criteria:
 
 - `go test ./...` passes.
 - Tests in `internal/workflow` using Temporal's `testsuite` cover: a wait
-  edge delays then proceeds (use the test environment's mock clock); a
-  signal edge that receives the signal proceeds with the payload; a signal
-  edge that times out ends `ESCALATED`.
+  edge delays then proceeds (use the test environment's mock clock —
+  assert via the envelope flow, e.g. the downstream agent still runs); a
+  config without wait edges behaves exactly as before; an edge with
+  `Signal` set ends `FAILED` with the placeholder message.
+- No `time.Now()`, no `go` goroutines, no I/O added to `internal/workflow`.
+
+## Milestone B2 — interpreter support for signal edges
+
+Requires Milestone B1 merged. In `internal/workflow` (determinism rules
+apply):
+
+Replace the Milestone B1 placeholder: when the resolved edge has `Signal`
+set, the workflow parks. `State.Phase` becomes `"waiting_signal"` and a new
+`State.WaitingSignal` field records the signal name being waited on (empty
+when not parked), so `GetState` reflects the park. The workflow races
+`workflow.GetSignalChannel(ctx, edge.Signal)` against a timer of
+`budgets.signal_timeout` using a `workflow.Selector` — mirror the existing
+`pauseForHuman` structure, including cancelling the timer when the signal
+wins. If the signal wins, its string payload is threaded into the next
+agent's prompt via a new `PromptParams.SignalPayload` field, and the run
+proceeds to `edge.To`. If the timer wins, the run ends with outcome
+`ESCALATED`.
+
+Acceptance criteria:
+
+- `go test ./...` passes.
+- Tests in `internal/workflow` using Temporal's `testsuite` cover: a signal
+  edge that receives the signal proceeds to `edge.To` with the payload in
+  `PromptParams.SignalPayload`; a signal edge that times out ends
+  `ESCALATED`; `GetState` during the park reports phase `"waiting_signal"`
+  and the signal name.
 - No `time.Now()`, no `go` goroutines, no I/O added to `internal/workflow`.
 
 ## Milestone C — CLI plumbing
