@@ -1,5 +1,6 @@
 WORKFLOW_ID ?=
 ANSWER ?=
+MOCK_SCRIPT ?= examples/critic-loop.mock.json
 
 .PHONY: dev-server worker worker-mock run-example signal test clean-worktrees
 
@@ -10,7 +11,7 @@ worker:
 	go run ./cmd/worker
 
 worker-mock:
-	TBOT_MOCK_SCRIPT=examples/critic-loop.mock.json go run ./cmd/worker
+	TBOT_MOCK_SCRIPT=$(MOCK_SCRIPT) go run ./cmd/worker
 
 run-example:
 	go run ./cmd/starter -config examples/critic-loop.json -task "Implement a FizzBuzz CLI and make the tests pass"

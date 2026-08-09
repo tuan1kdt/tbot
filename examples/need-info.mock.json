@@ -1,0 +1,9 @@
+{
+  "coder": [
+    { "envelope": { "status": "NEED_INFO", "message": "Should fizzbuzz start at 0 or 1?" } },
+    { "envelope": { "status": "COMPLETED", "message": "Implemented fizzbuzz starting at 1" } }
+  ],
+  "tester": [
+    { "envelope": { "status": "TESTED", "message": "All 12 cases pass" } }
+  ]
+}

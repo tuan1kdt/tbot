@@ -128,6 +128,62 @@ For the example config that means four files once the run completes:
 `coder-0.raw.json`, `tester-0.raw.json`, `coder-1.raw.json`,
 `tester-1.raw.json`. `artifacts/` is gitignored.
 
+## Human-in-the-loop (NEED_INFO)
+
+An agent that needs clarification from a human asks for it the same way it
+reports any other result: it returns an envelope with `status: "NEED_INFO"`
+and the question in `message`. `examples/critic-loop.json` already has a
+wildcard edge for this — `{"from": "*", "on": "NEED_INFO", "to": "human"}` —
+so any agent emitting `NEED_INFO` parks the run, with no config change
+needed.
+
+**How the run behaves:** once the edge routes to `"human"`, the workflow
+pauses. `temporal workflow query -w <id> --type GetState` reports
+`"Phase": "waiting_human"` and `"CurrentAgent"` set to the agent that asked.
+The question itself isn't in `GetState` — it's in that agent's raw artifact
+file, `artifacts/<run-id>/<agent>-<invocation>.raw.json`.
+
+**How to answer:**
+
+```
+make signal WORKFLOW_ID=<id> ANSWER="start at 1"
+```
+
+or the raw form:
+
+```
+go run ./cmd/signal -w <id> -answer "start at 1"
+```
+
+Both deliver the answer via the `workflow.HumanAnswerSignal` ("human-answer")
+signal.
+
+**What happens next:** the agent that asked is not resumed mid-thought — it
+gets a fresh invocation (its next `-<invocation>.raw.json`) whose prompt has
+the answer injected via `Params.HumanAnswer`. That invocation's envelope
+routes normally from there.
+
+**The timeout:** if no answer arrives within `budgets.need_info_timeout`
+(`30m` in `examples/critic-loop.json`) the run ends with outcome
+`ESCALATED`.
+
+### Reproducing it
+
+`examples/need-info.mock.json` scripts the coder to emit `NEED_INFO` on its
+first invocation, then `COMPLETED` on its second (post-answer) invocation.
+
+1. Start the dev server as in the quickstart: `make dev-server`.
+2. Start the worker against the NEED_INFO mock script instead of the default:
+   `make worker-mock MOCK_SCRIPT=examples/need-info.mock.json`.
+3. Start a run: `make run-example`, and note the printed workflow ID. The run
+   will not complete — it parks.
+4. Confirm the park: `temporal workflow query -w <id> --type GetState` shows
+   `"Phase": "waiting_human"` and `"CurrentAgent": "coder"`.
+5. Answer it: `make signal WORKFLOW_ID=<id> ANSWER="start at 1"`.
+6. The run completes: outcome `COMPLETED`, final agent `tester`, final status
+   `TESTED`. `artifacts/<run-id>/coder-1.raw.json` exists alongside
+   `coder-0.raw.json` — the coder's second invocation, carrying the answer.
+
 ## Crash-resume demo
 
 This demonstrates the property that makes Temporal worth using: a worker that
