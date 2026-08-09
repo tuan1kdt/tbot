@@ -1,0 +1,474 @@
+package workflow_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/tuanla/tbot/internal/activities"
+	"github.com/tuanla/tbot/internal/config"
+	"github.com/tuanla/tbot/internal/workflow"
+)
+
+// anyArg matches any argument, exactly like testify's mock.Anything (which
+// is nothing more than the string constant "mock.Anything" — see
+// (mock.Arguments).Diff's default case in the testify version the SDK
+// depends on). tbot's permitted dependency list is deliberately short, so
+// this spells the same wildcard without importing testify just to reach
+// one constant.
+const anyArg = "mock.Anything"
+
+// noopLogger discards all output: several scenarios below intentionally
+// exercise terminal-but-not-error paths, and the SDK's default logger would
+// otherwise print noise for each one.
+type noopLogger struct{}
+
+func (noopLogger) Debug(string, ...interface{}) {}
+func (noopLogger) Info(string, ...interface{})  {}
+func (noopLogger) Warn(string, ...interface{})  {}
+func (noopLogger) Error(string, ...interface{}) {}
+
+// rawPath is the fake RawPath the RunAgent mock hands back for a given
+// agent/invocation; the ValidateOutput mock reads it back to decide which
+// scripted result to return, so a test's ValidateOutput script can be
+// keyed purely on (agent, invocation) without any shared call counter.
+func rawPath(agent string, invocation int) string {
+	return fmt.Sprintf("%s-%d.raw.json", agent, invocation)
+}
+
+// script maps a RawPath (see rawPath) to the ValidateOutputResult a test
+// wants ValidateOutput to return for it.
+type script map[string]activities.ValidateOutputResult
+
+// scriptedValidate returns a ValidateOutput mock implementation driven by
+// s. A RawPath missing from s fails the test via t.Errorf (safe to call
+// from the mock's own goroutine, unlike Fatalf) and returns an invalid
+// result so the workflow still terminates instead of hanging.
+func scriptedValidate(t *testing.T, s script) func(context.Context, activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+	return func(_ context.Context, in activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+		res, ok := s[in.RawPath]
+		if !ok {
+			t.Errorf("unscripted ValidateOutput call for RawPath %q", in.RawPath)
+			return activities.ValidateOutputResult{Valid: false, Errors: []string{"unscripted"}}, nil
+		}
+		return res, nil
+	}
+}
+
+// newTestEnv returns a TestWorkflowEnvironment with workflow.Run and the
+// two activity names registered (so env.OnActivity(name, ...) doesn't
+// panic for an unregistered activity). It registers no real activity
+// bodies: every test supplies its own via OnActivity(...).Return(...).
+func newTestEnv(t *testing.T) *testsuite.TestWorkflowEnvironment {
+	t.Helper()
+	suite := &testsuite.WorkflowTestSuite{}
+	suite.SetLogger(noopLogger{})
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(workflow.Run)
+
+	env.RegisterActivityWithOptions(
+		func(context.Context, activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			return activities.RunAgentOutput{}, nil
+		},
+		activity.RegisterOptions{Name: activities.RunAgentActivity},
+	)
+	env.RegisterActivityWithOptions(
+		func(context.Context, activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{}, nil
+		},
+		activity.RegisterOptions{Name: activities.ValidateOutputActivity},
+	)
+	return env
+}
+
+// mustGetState queries GetState and decodes the result.
+func mustGetState(t *testing.T, env *testsuite.TestWorkflowEnvironment) workflow.State {
+	t.Helper()
+	encoded, err := env.QueryWorkflow(workflow.GetStateQuery)
+	if err != nil {
+		t.Fatalf("QueryWorkflow(%s): %v", workflow.GetStateQuery, err)
+	}
+	var state workflow.State
+	if err := encoded.Get(&state); err != nil {
+		t.Fatalf("decode %s result: %v", workflow.GetStateQuery, err)
+	}
+	return state
+}
+
+// mustGetResult asserts the workflow completed without error and decodes
+// its RunResult.
+func mustGetResult(t *testing.T, env *testsuite.TestWorkflowEnvironment) workflow.RunResult {
+	t.Helper()
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow error: %v", err)
+	}
+	var result workflow.RunResult
+	if err := env.GetWorkflowResult(&result); err != nil {
+		t.Fatalf("GetWorkflowResult: %v", err)
+	}
+	return result
+}
+
+// recordingRunAgent returns a RunAgent mock implementation that appends
+// every input it sees to *calls (guarded by mu, since mock callbacks run on
+// their own goroutine) and hands back a RawPath encoding (AgentName,
+// Invocation) for a paired ValidateOutput script to key off.
+func recordingRunAgent(mu *sync.Mutex, calls *[]activities.RunAgentInput) func(context.Context, activities.RunAgentInput) (activities.RunAgentOutput, error) {
+	return func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+		mu.Lock()
+		*calls = append(*calls, in)
+		mu.Unlock()
+		return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+	}
+}
+
+func TestRun_HappyPath(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusTested {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester FinalStatus=TESTED", result)
+	}
+
+	state := mustGetState(t, env)
+	if state.Agents["coder"].Invocations != 1 || state.Agents["tester"].Invocations != 1 {
+		t.Fatalf("Agents invocations = %+v, want coder=1 tester=1", state.Agents)
+	}
+}
+
+func TestRun_CriticLoopBudgetExhausted(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		},
+	)
+	// tester always reports BUG_DETECTED, coder always reports COMPLETED,
+	// so every pass around the loop is identical: the run can only end via
+	// the loop budget.
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			if strings.HasPrefix(in.RawPath, "coder-") {
+				return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}}, nil
+			}
+			return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "bug found"}}, nil
+		},
+	)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeBudgetExhausted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusBugDetected {
+		t.Fatalf("result = %+v, want Outcome=BUDGET_EXHAUSTED FinalAgent=tester FinalStatus=BUG_DETECTED", result)
+	}
+
+	state := mustGetState(t, env)
+	if state.Loops["tester->coder"] != 5 {
+		t.Fatalf("Loops[tester->coder] = %d, want 5", state.Loops["tester->coder"])
+	}
+	if state.BudgetRemaining != 0 {
+		t.Fatalf("BudgetRemaining = %d, want 0", state.BudgetRemaining)
+	}
+}
+
+func TestRun_FeedbackPropagated(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "first pass"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "fix the off-by-one in parse()"}},
+		rawPath("coder", 1):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "fixed"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+	_ = mustGetResult(t, env)
+
+	mu.Lock()
+	defer mu.Unlock()
+	var found bool
+	for _, c := range calls {
+		if c.AgentName == "coder" && c.Invocation == 1 {
+			found = true
+			if c.Params.Feedback != "fix the off-by-one in parse()" {
+				t.Fatalf("coder retry Params.Feedback = %q, want tester's envelope message", c.Params.Feedback)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("coder was never re-invoked after the loop")
+	}
+}
+
+func TestRun_ValidationRetryRecovers(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: false, Errors: []string{"missing field status"}},
+		rawPath("coder", 1): {Valid: false, Errors: []string{"missing field message"}},
+		rawPath("coder", 2): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("RunAgent call count = %d, want 3", len(calls))
+	}
+	for i, c := range calls {
+		if c.Invocation != i {
+			t.Fatalf("calls[%d].Invocation = %d, want %d", i, c.Invocation, i)
+		}
+	}
+	if calls[1].Params.ValidationError != "missing field status" {
+		t.Fatalf("calls[1].Params.ValidationError = %q, want %q", calls[1].Params.ValidationError, "missing field status")
+	}
+	if calls[2].Params.ValidationError != "missing field message" {
+		t.Fatalf("calls[2].Params.ValidationError = %q, want %q", calls[2].Params.ValidationError, "missing field message")
+	}
+}
+
+func TestRun_ValidationRetryExhausted(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	// Four consecutive invalid results: 1 initial attempt + 3 retries
+	// (validation_retry_max) is the last allowed attempt, so the 4th
+	// invalid result exhausts the budget.
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{Valid: false, Errors: []string{"still invalid: " + in.RawPath}}, nil
+		},
+	)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeFailed {
+		t.Fatalf("Outcome = %s, want FAILED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 4 {
+		t.Fatalf("RunAgent call count = %d, want 4 (1 initial + 3 retries)", len(calls))
+	}
+}
+
+func TestRun_NeedInfoTimeoutEscalates(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusNeedInfo, To: "human"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "10m"},
+	}
+
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		},
+	)
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusNeedInfo, Message: "need clarification"}}, nil
+		},
+	)
+	// No signal is ever sent: the test environment's virtual clock
+	// advances straight past need_info_timeout.
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeEscalated || result.FinalAgent != "coder" || result.FinalStatus != config.StatusNeedInfo {
+		t.Fatalf("result = %+v, want Outcome=ESCALATED FinalAgent=coder FinalStatus=NEED_INFO", result)
+	}
+}
+
+func TestRun_NeedInfoAnswered(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusNeedInfo, To: "human"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "10m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusNeedInfo, Message: "need clarification"}},
+		rawPath("coder", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done, thanks"}},
+	}))
+
+	// Sent well before need_info_timeout (10m).
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(workflow.HumanAnswerSignal, "use option B")
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2", len(calls))
+	}
+	if calls[1].AgentName != "coder" || calls[1].Params.HumanAnswer != "use option B" {
+		t.Fatalf("resumed call = %+v, want AgentName=coder Params.HumanAnswer=%q", calls[1], "use option B")
+	}
+}
+
+func TestRun_ExactBeatsWildcard(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusNeedInfo, To: "human"}, // exact: should win
+			{From: "*", On: config.StatusNeedInfo, To: "coder"},      // wildcard: should lose
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "10m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusNeedInfo, Message: "need clarification"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(workflow.HumanAnswerSignal, "clarified")
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	// If the wildcard had won, the run would route straight to "coder"
+	// with no pause and no terminal TESTED status from tester.
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusTested {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester FinalStatus=TESTED (exact edge to human, not wildcard to coder)", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("RunAgent call count = %d, want 3 (coder once, tester twice)", len(calls))
+	}
+	// The human pause re-runs the emitting agent (tester), never the
+	// wildcard edge's To ("coder").
+	if calls[2].AgentName != "tester" || calls[2].Params.HumanAnswer != "clarified" {
+		t.Fatalf("resumed call = %+v, want AgentName=tester Params.HumanAnswer=%q", calls[2], "clarified")
+	}
+}

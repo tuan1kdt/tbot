@@ -13,6 +13,16 @@ import (
 	"github.com/tuanla/tbot/internal/harness"
 )
 
+// Activity name constants. The workflow refers to activities by these name
+// strings so it never holds an *Activities instance (that would drag the
+// harness registry and artifacts directory into workflow code, which must
+// stay free of I/O). A worker registers an *Activities value's methods,
+// which take on these same names by default.
+const (
+	RunAgentActivity       = "RunAgent"
+	ValidateOutputActivity = "ValidateOutput"
+)
+
 // Activities bundles the dependencies RunAgent and ValidateOutput need. A
 // worker constructs one Activities at startup and registers its methods.
 // Temporal runs activities concurrently, so every field accessed after
