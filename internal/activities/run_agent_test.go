@@ -62,7 +62,7 @@ func writeTemplate(t *testing.T, dir, name, contents string) string {
 func TestRunAgent_RendersTemplate(t *testing.T) {
 	dir := t.TempDir()
 	tmplPath := writeTemplate(t, dir, "prompt.md",
-		"Task: {{.Task}}\nFeedback: {{.Feedback}}\nValidationError: {{.ValidationError}}\nHumanAnswer: {{.HumanAnswer}}")
+		"Task: {{.Task}}\nFeedback: {{.Feedback}}\nValidationError: {{.ValidationError}}\nHumanAnswer: {{.HumanAnswer}}\nSignalPayload: {{.SignalPayload}}")
 
 	h := &capturingHarness{name: "capture"}
 	reg := harness.NewRegistry()
@@ -85,6 +85,7 @@ func TestRunAgent_RendersTemplate(t *testing.T) {
 			Feedback:        "make it faster",
 			ValidationError: "missing status",
 			HumanAnswer:     "yes, proceed",
+			SignalPayload:   "approved by CI",
 		},
 	}
 
@@ -97,7 +98,7 @@ func TestRunAgent_RendersTemplate(t *testing.T) {
 		t.Fatalf("decode result: %v", err)
 	}
 
-	want := "Task: write the thing\nFeedback: make it faster\nValidationError: missing status\nHumanAnswer: yes, proceed"
+	want := "Task: write the thing\nFeedback: make it faster\nValidationError: missing status\nHumanAnswer: yes, proceed\nSignalPayload: approved by CI"
 	if h.gotPrompt != want {
 		t.Fatalf("rendered prompt = %q, want %q", h.gotPrompt, want)
 	}

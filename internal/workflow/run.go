@@ -39,9 +39,10 @@ const (
 
 // Workflow phases, as reported by State.Phase.
 const (
-	phaseRunning      = "running"
-	phaseWaitingHuman = "waiting_human"
-	phaseDone         = "done"
+	phaseRunning       = "running"
+	phaseWaitingHuman  = "waiting_human"
+	phaseWaitingSignal = "waiting_signal"
+	phaseDone          = "done"
 )
 
 // RunInput is the input to Run.
@@ -97,6 +98,15 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 		return RunResult{}, fmt.Errorf("workflow: parse budgets.need_info_timeout %q: %w", in.Config.Budgets.NeedInfoTimeout, err)
 	}
 
+	var signalTimeout time.Duration
+	if in.Config.Budgets.SignalTimeout != "" {
+		parsedSignalTimeout, parseErr := time.ParseDuration(in.Config.Budgets.SignalTimeout)
+		if parseErr != nil {
+			return RunResult{}, fmt.Errorf("workflow: parse budgets.signal_timeout %q: %w", in.Config.Budgets.SignalTimeout, parseErr)
+		}
+		signalTimeout = parsedSignalTimeout
+	}
+
 	// 4. Register the human-answer signal channel.
 	humanAnswerCh := workflow.GetSignalChannel(ctx, HumanAnswerSignal)
 
@@ -110,6 +120,7 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 		shortRunID: shortRunID(runID),
 
 		needInfoTimeout: needInfoTimeout,
+		signalTimeout:   signalTimeout,
 		humanAnswerCh:   humanAnswerCh,
 
 		runAgentCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
@@ -176,6 +187,7 @@ type runner struct {
 	shortRunID string
 
 	needInfoTimeout time.Duration
+	signalTimeout   time.Duration
 	humanAnswerCh   workflow.ReceiveChannel
 
 	runAgentCtx workflow.Context
@@ -222,15 +234,6 @@ func (r *runner) loop() (RunResult, error) {
 			}, nil
 		}
 
-		if edge.Signal != "" {
-			return RunResult{
-				Outcome:     OutcomeFailed,
-				FinalAgent:  agent,
-				FinalStatus: envelope.Status,
-				Message:     "signal edges are not implemented yet",
-			}, nil
-		}
-
 		var waitDuration time.Duration
 		if edge.Wait != "" {
 			parsedWait, parseErr := time.ParseDuration(edge.Wait)
@@ -254,6 +257,25 @@ func (r *runner) loop() (RunResult, error) {
 			}
 			agent = nextAgent
 			params = nextParams
+			continue
+		}
+
+		if edge.Signal != "" {
+			if r.signalTimeout <= 0 {
+				return RunResult{}, fmt.Errorf("workflow: edge from %q on %q waits on signal %q but budgets.signal_timeout is empty or invalid", edge.From, edge.On, edge.Signal)
+			}
+			if waitDuration > 0 {
+				if err := workflow.Sleep(r.ctx, waitDuration); err != nil {
+					return RunResult{}, fmt.Errorf("workflow: wait on edge from %q on %q: %w", edge.From, edge.On, err)
+				}
+			}
+			signalResult, nextAgent, nextParams, escalated := r.pauseForSignal(agent, envelope.Status, edge.Signal, edge.To, envelope.Message)
+			if escalated {
+				return signalResult, nil
+			}
+			agent = nextAgent
+			params = nextParams
+			r.state.CurrentAgent = agent
 			continue
 		}
 
@@ -437,6 +459,51 @@ func (r *runner) pauseForHuman(agent, status string) (result RunResult, nextAgen
 		return RunResult{}, agent, activities.PromptParams{Task: r.in.Task, HumanAnswer: answer}, false
 	}
 
+	return RunResult{
+		Outcome:     OutcomeEscalated,
+		FinalAgent:  agent,
+		FinalStatus: status,
+	}, "", activities.PromptParams{}, true
+}
+
+// pauseForSignal implements the external-signal pause for an edge whose Signal
+// field is set. agent/status identify the emitted envelope that triggered the
+// pause and become FinalAgent/FinalStatus if it escalates. signalName is the
+// Temporal signal channel name to wait on, toAgent is edge.To, and feedback is
+// threaded through to the resumed prompt alongside the signal payload.
+//
+// If signalName arrives before signalTimeout elapses, escalated=false and the
+// next turn proceeds to toAgent with PromptParams.SignalPayload populated. If
+// the timer fires first, escalated=true with terminal ESCALATED outcome.
+func (r *runner) pauseForSignal(agent, status, signalName, toAgent, feedback string) (result RunResult, nextAgent string, nextParams activities.PromptParams, escalated bool) {
+	r.state.Phase = phaseWaitingSignal
+	r.state.WaitingSignal = signalName
+
+	timerCtx, cancelTimer := workflow.WithCancel(r.ctx)
+	timer := workflow.NewTimer(timerCtx, r.signalTimeout)
+
+	var payload string
+	var signaled bool
+
+	selector := workflow.NewSelector(r.ctx)
+	selector.AddReceive(workflow.GetSignalChannel(r.ctx, signalName), func(c workflow.ReceiveChannel, more bool) {
+		c.Receive(r.ctx, &payload)
+		signaled = true
+	})
+	selector.AddFuture(timer, func(f workflow.Future) {
+		// Timer fired; nothing to do here but let signaled stay false —
+		// handled below.
+	})
+	selector.Select(r.ctx)
+
+	if signaled {
+		cancelTimer()
+		r.state.Phase = phaseRunning
+		r.state.WaitingSignal = ""
+		return RunResult{}, toAgent, activities.PromptParams{Task: r.in.Task, Feedback: feedback, SignalPayload: payload}, false
+	}
+
+	r.state.WaitingSignal = ""
 	return RunResult{
 		Outcome:     OutcomeEscalated,
 		FinalAgent:  agent,

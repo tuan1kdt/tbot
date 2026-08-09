@@ -13,7 +13,8 @@ type AgentState struct {
 // it and only ever returns a snapshot (see snapshot below).
 type State struct {
 	CurrentAgent    string
-	Phase           string // "running" | "waiting_human" | "done"
+	Phase           string // "running" | "waiting_human" | "waiting_signal" | "done"
+	WaitingSignal   string // non-empty only while Phase=="waiting_signal"
 	Agents          map[string]AgentState
 	Loops           map[string]int // "tester->coder" -> traversals
 	BudgetRemaining int
