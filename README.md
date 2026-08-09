@@ -13,20 +13,19 @@ worktrees, and artifacts.
 **What works today:** the config loader and its two-layer validation; the
 workflow interpreter (state machine, validation-retry, critic-loop and
 need-info budgets, `GetState` query); the `mock` harness (scripted, no CLI
-or API key needed) and the real **`claude-code`** harness, whose JSON output
-shape was confirmed against a live `claude` invocation; per-agent git
-worktrees with branch-chaining and cleanup; `PublishArtifact`, which copies
-an agent's `diff`/`report` artifacts out of its worktree before cleanup so
-they survive the run; worker/starter/signal CLIs; and a live-verified
-crash-resume property (a killed worker resumes a run with no duplicated
-work) plus a live-verified `NEED_INFO` human-in-the-loop pause/resume/escalate
-cycle.
+or API key needed) and both real harnesses — **`claude-code`**, whose JSON
+output shape was confirmed against a live `claude` invocation, and
+**`cursor`**, whose output shape was confirmed live on 2026-08-10 by a
+dogfood run in which `cursor-agent` implemented a tbot feature end-to-end
+with zero validation retries (see the architecture doc's "Known gaps" for
+the observed wrapper shape); per-agent git worktrees with branch-chaining
+and cleanup; `PublishArtifact`, which copies an agent's `diff`/`report`
+artifacts out of its worktree before cleanup so they survive the run;
+worker/starter/signal CLIs; and a live-verified crash-resume property (a
+killed worker resumes a run with no duplicated work) plus a live-verified
+`NEED_INFO` human-in-the-loop pause/resume/escalate cycle.
 
-**What doesn't (yet):** the **`cursor`** harness is implemented against
-`cursor-agent --help`'s documented flags, but its actual JSON output shape
-is **unverified** — the live probe needed to confirm it was blocked by an
-unauthenticated CLI on the development machine (see the Known Gaps section
-of the architecture doc). The **`codex`** harness is a registered stub only:
+**What doesn't (yet):** the **`codex`** harness is a registered stub only:
 `config.KnownHarnesses` lists it and a config naming it loads fine, but
 running it always returns "not implemented".
 

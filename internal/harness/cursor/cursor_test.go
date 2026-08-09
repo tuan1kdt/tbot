@@ -40,24 +40,23 @@ func TestNew_EmptyBinaryDefaultsToPath(t *testing.T) {
 	}
 }
 
-// plausibleWrapperFixture returns a fixture shaped like a plausible
-// `cursor-agent -p --output-format json` wrapper: a wrapper object with a
-// string "result" field holding the envelope, the shape internal/extract
-// documents tolerating.
-//
-// UNVERIFIED: this was NOT confirmed by a live probe. cursor-agent refused
-// to run unauthenticated on the build machine ("Authentication required.
-// Please run 'agent login' first, or set CURSOR_API_KEY environment
-// variable."), and obtaining credentials was out of scope for this task (see
-// the package doc comment in cursor.go). This fixture only exercises that
-// extract.Object's documented "result"-wrapper tolerance keeps working for
-// this adapter; it is not evidence of the real CLI's output shape. If the
-// real shape differs, that surfaces as a ValidateOutput failure the
-// workflow's re-prompt loop reports, not as silent corruption.
-func plausibleWrapperFixture(resultEnvelope string) map[string]any {
+// verifiedWrapperFixture returns a fixture shaped like the real
+// `cursor-agent -p --output-format json` wrapper, as confirmed by a live
+// probe (see the package doc comment in cursor.go): a flat object with no
+// top-level "status" key whose string "result" field carries the envelope.
+// The key set below matches the keys observed in the live run (values other
+// than "result" are placeholders — the adapter and extract never read them).
+func verifiedWrapperFixture(resultEnvelope string) map[string]any {
 	return map[string]any{
-		"type":   "result",
-		"result": resultEnvelope,
+		"type":            "result",
+		"subtype":         "success",
+		"is_error":        false,
+		"result":          resultEnvelope,
+		"session_id":      "00000000-0000-0000-0000-000000000000",
+		"request_id":      "00000000-0000-0000-0000-000000000000",
+		"usage":           map[string]any{},
+		"duration_ms":     0,
+		"duration_api_ms": 0,
 	}
 }
 
@@ -100,13 +99,15 @@ func assertExtractsEnvelope(t *testing.T, raw string) {
 	}
 }
 
-// TestRun_Success feeds the adapter a plausible (UNVERIFIED, see
-// plausibleWrapperFixture) cursor-agent `--output-format json` wrapper
-// shape and asserts Run returns that stdout byte-for-byte, and that
-// extract.Object can pull the envelope out of it.
+// TestRun_Success feeds the adapter the live-verified cursor-agent
+// `--output-format json` wrapper shape (see verifiedWrapperFixture) and
+// asserts Run returns that stdout byte-for-byte, and that extract.Object
+// can pull the envelope out of it.
 func TestRun_Success(t *testing.T) {
+	// The live-observed result field carries free-form progress prose
+	// before the envelope; extract must dig the envelope out of it.
 	envelope := `{"status":"COMPLETED","message":"ok"}`
-	wrapper := plausibleWrapperFixture(envelope)
+	wrapper := verifiedWrapperFixture("Reading the spec first, then implementing." + envelope)
 
 	out, want := runSuccessFixture(t, wrapper)
 	if out != want {

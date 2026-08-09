@@ -327,27 +327,28 @@ mistakes.
 
 ## Known gaps
 
-**The `cursor` adapter's JSON output shape is unverified.** Unlike
-`claude-code`, `cursor`'s `--output-format json` flags and behavior are
-confirmed only from `cursor-agent --help`, not from a real invocation: a
-live probe was attempted and blocked because the `cursor-agent` CLI
-installed on the development machine is not authenticated ("Authentication
-required. Please run 'agent login' first, or set CURSOR_API_KEY environment
-variable"), and obtaining credentials to unblock the probe was out of
-scope. The adapter's test fixture is explicitly labeled unverified in the
-package doc comment (`internal/harness/cursor/cursor.go`). If the real
-output shape differs from what the fixture assumes, the failure mode is
-contained rather than silent: `Run` still hands back raw stdout
-unconditionally, so a shape mismatch surfaces as an `extract`/
-`ValidateOutput` failure that the workflow's validation-retry loop reports
-back to the agent — not as corrupted or misinterpreted data.
-
-**`claude-code`'s wrapper shape, by contrast, was verified live**: a real
-probe confirmed the CLI's JSON output is a flat object with no top-level
-`status` field, whose `result` field is a plain, unfenced JSON string
-containing the agent's actual envelope — which is exactly the shape
-`internal/extract`'s "no status key, but a string result key: recurse"
-rule targets.
+**Both real adapters' wrapper shapes are now verified live.**
+`claude-code`'s was confirmed by a direct probe: the CLI's JSON output is a
+flat object with no top-level `status` field, whose `result` field is a
+plain, unfenced JSON string containing the agent's actual envelope —
+exactly the shape `internal/extract`'s "no status key, but a string result
+key: recurse" rule targets. `cursor`'s was originally implemented from
+`cursor-agent --help` alone (the CLI was unauthenticated on the
+development machine at the time) and carried an explicit UNVERIFIED label
+until 2026-08-10, when dogfood run `tbot-1786294936857108000` invoked the
+real, authenticated `cursor-agent` (2026.07.09-a3815c0) twice with zero
+validation retries. The observed wrapper is structurally the same family
+as `claude-code`'s: a flat object with no top-level `status` key (keys:
+`type`, `subtype`, `is_error`, `result`, `session_id`, `request_id`,
+`usage`, `duration_ms`, `duration_api_ms`) whose string `result` field
+carried free-form progress prose followed by the JSON envelope — which
+`extract` dug out without a retry. The adapter's test fixture
+(`internal/harness/cursor/cursor_test.go`, `verifiedWrapperFixture`) now
+mirrors that observed shape, prose prefix included. If a future
+cursor-agent version changes the shape, the failure mode remains contained
+rather than silent: `Run` hands back raw stdout unconditionally, so a
+mismatch surfaces as an `extract`/`ValidateOutput` failure the workflow's
+validation-retry loop reports back to the agent.
 
 **`codex` is a stub.** `config.KnownHarnesses` lists it, so a config naming
 `harness: "codex"` loads and validates cleanly, and `internal/harness/codex`

@@ -5,6 +5,7 @@ MOCK_SCRIPT ?= examples/critic-loop.mock.json
 .PHONY: dev-server worker worker-mock run-example signal test clean-worktrees
 
 dev-server:
+	mkdir -p .temporal
 	temporal server start-dev --db-filename .temporal/dev.db
 
 worker:

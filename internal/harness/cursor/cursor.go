@@ -6,18 +6,19 @@
 // object and finding the envelope inside it is internal/extract's job;
 // interpreting the envelope is the workflow's.
 //
-// UNVERIFIED FIXTURE WARNING: unlike the claude-code adapter, this one was
-// built without a live probe of cursor-agent's real output shape. The
-// installed cursor-agent CLI is not authenticated on the build machine
-// ("Authentication required. Please run 'agent login' first, or set
-// CURSOR_API_KEY environment variable."), and obtaining credentials to
-// unblock the probe was out of scope. The flags below (-p/--print,
-// --output-format, --trust, -f/--force, and the prompt being positional)
-// are confirmed from `cursor-agent --help`, not from an observed run. If the
-// real --output-format json shape differs from what this package's tests
-// assume, that surfaces as an extract/ValidateOutput failure the workflow's
-// re-prompt loop reports — not as silent corruption, since Run returns raw
-// stdout unconditionally either way.
+// VERIFIED LIVE (2026-08-10): the output shape was confirmed against real
+// cursor-agent invocations (version 2026.07.09-a3815c0) during dogfood run
+// tbot-1786294936857108000 — two coder invocations, zero validation
+// retries. The observed `--output-format json` wrapper is a flat JSON
+// object with no top-level "status" key (keys observed: type, subtype,
+// is_error, result, session_id, request_id, usage, duration_ms,
+// duration_api_ms), whose "result" field is a plain string carrying the
+// agent's output — in the observed runs, free-form progress prose followed
+// by the JSON envelope, which internal/extract digs out. Should a future
+// cursor-agent version change this shape, the failure mode is contained
+// rather than silent: Run returns raw stdout unconditionally, so a
+// mismatch surfaces as an extract/ValidateOutput failure the workflow's
+// re-prompt loop reports.
 package cursor
 
 import (
