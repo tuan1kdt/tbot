@@ -50,10 +50,21 @@ func worktreePath(repoPath, shortRunID, agent string) (string, error) {
 	return abs, nil
 }
 
-// Prepare creates the agent's worktree, or returns the existing one. It is
-// idempotent: calling it again for the same run and agent is a no-op that
-// returns the same result, which makes it safe to call from a workflow's
-// activity-retry or loop-back path.
+// Prepare creates the agent's worktree, or returns the existing one.
+//
+// It is idempotent on identity: a second call for the same run and agent
+// reuses the same worktree path and branch rather than recreating them. It
+// is deliberately not idempotent on content: when reusing an existing
+// worktree and req.BaseRef is non-empty, Prepare fast-forwards the agent's
+// branch onto req.BaseRef (git merge --ff-only) before returning, so a
+// downstream agent's loop-back visit (the tester's second turn, say) picks
+// up commits an upstream agent (the coder) made since the worktree was
+// first created — a plain short-circuit would otherwise leave it testing
+// stale code. A non-fast-forwardable base (the agent's branch has
+// diverged from it) is a hard error: Prepare never falls back to a real
+// merge or discards the agent's own commits. A no-op fast-forward (already
+// up to date) is success. When req.BaseRef is empty, reuse stays a pure
+// short-circuit.
 func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	branch := branchName(req.ShortRunID, req.Agent)
 	path, err := worktreePath(req.RepoPath, req.ShortRunID, req.Agent)
@@ -62,15 +73,22 @@ func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	}
 
 	// Loop-back / activity-retry case: the worktree already exists and git
-	// already knows about it. Return it unchanged rather than erroring.
+	// already knows about it. Reuse it (refreshing its base first, if
+	// asked) rather than recreating it.
 	if _, err := os.Stat(path); err == nil {
 		registered, err := isRegisteredWorktree(ctx, req.RepoPath, path)
 		if err != nil {
 			return PrepareResult{}, err
 		}
-		if registered {
-			return PrepareResult{Path: path, Branch: branch}, nil
+		if !registered {
+			return PrepareResult{}, fmt.Errorf("worktree: path %s already exists but is not a registered git worktree (stale directory from an interrupted attempt); remove it manually before retrying", path)
 		}
+		if req.BaseRef != "" {
+			if _, err := runGit(ctx, "-C", path, "merge", "--ff-only", req.BaseRef); err != nil {
+				return PrepareResult{}, fmt.Errorf("worktree: fast-forward %s onto %s: %w", branch, req.BaseRef, err)
+			}
+		}
+		return PrepareResult{Path: path, Branch: branch}, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -173,15 +191,20 @@ func samePath(a, b string) bool {
 
 // branchExists reports whether repoPath has a local branch named branch.
 func branchExists(ctx context.Context, repoPath, branch string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	args := []string{"-C", repoPath, "show-ref", "--verify", "--quiet", "refs/heads/" + branch}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			// git show-ref exits 1 when the ref doesn't exist; that's a
-			// normal "no" here, not a failure.
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			// git show-ref documents exit code 1 for "ref not found"; that's
+			// a normal "no" here, not a failure. Any other exit code (a bad
+			// -C path, a corrupted repo, ...) is a real error and must
+			// surface as one rather than being misread as "no such branch".
 			return false, nil
 		}
-		return false, fmt.Errorf("git show-ref --verify refs/heads/%s: %w", branch, err)
+		return false, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return true, nil
 }
