@@ -13,6 +13,43 @@ Temporal workflow that survives crashes and resumes exactly where it left off.
 - The `temporal` CLI on `PATH` (provides the dev server: `temporal server
   start-dev`). No Docker needed.
 
+## Constraint: worker and starter must share a filesystem
+
+`config.Load` (called only by the starter) resolves each agent's
+`prompt_template` and `response_schema` to **absolute paths on the machine
+running the starter**, and stores those absolute paths in the `Config` value
+passed as workflow input. The worker's `RunAgent` activity later opens that
+same absolute path with `os.ReadFile` when it renders the prompt — on
+whichever machine happens to run the worker. There is no step that ships the
+template/schema file contents through Temporal; only the resolved path
+travels.
+
+This means the worker and starter must run on the same machine, or on
+machines that mount an identical filesystem layout at those paths (e.g. a
+shared volume mounted at the same mount point). Splitting them across
+unrelated hosts or containers — the starter resolving
+`/Users/alice/tbot/examples/prompts/coder.md` and a worker container that has
+no such path — fails with an opaque activity error such as `read prompt
+template ...: no such file or directory`, with nothing at the Temporal layer
+to explain why. The quickstart and crash-resume demo below both run the
+worker and starter from the same repo checkout, which satisfies this
+constraint trivially; keep that setup (or an equivalent shared filesystem)
+until a later task addresses distributing config files independently of the
+filesystem.
+
+## Environment variables
+
+Both `cmd/worker` and `cmd/starter` read `$TEMPORAL_ADDRESS` (default
+`localhost:7233`) to dial the Temporal server. In addition:
+
+- `TBOT_MOCK_SCRIPT` (worker only): path to a mock harness script (see
+  `examples/critic-loop.mock.json`). When set, the worker loads it and
+  registers the `mock` harness; a set-but-unloadable path is a fatal startup
+  error. When unset, the worker registers no harnesses (there are no real
+  harness adapters yet).
+- `TBOT_ARTIFACTS_DIR` (worker only): root directory for raw agent output.
+  Defaults to `artifacts` (relative to the worker's working directory).
+
 ## Quickstart
 
 The example run uses the scripted mock harness, so no real agent CLI or API
@@ -77,28 +114,75 @@ the same run to completion.
 a 15-second delay (`delay_ms: 15000`) specifically to give a human time to
 kill the worker while that activity is in flight.
 
-Steps actually performed for this task:
+### Reproducing it by hand
+
+A human at a keyboard has an easy 15-second window to work with — this is
+the primary, recommended way to run the demo:
 
 1. Start the dev server and the mock worker as in the quickstart.
 2. Start a run with `make run-example` (or the equivalent `go run
    ./cmd/starter ...` invocation) and note the printed workflow ID.
-3. Poll `artifacts/<run-id>/` until three `.raw.json` files exist
-   (`coder-0`, `tester-0`, `coder-1`) — at that point the tester's second
-   invocation has started and is inside its 15-second scripted delay.
-4. Kill the worker process (`pkill -9 -f 'cmd/worker'` and the compiled
-   `go run` binary under `go-build` caches) while that delay is still
-   running.
-5. `temporal workflow describe -w <id>` reports
+3. Watch `artifacts/<run-id>/` (`ls artifacts/<run-id>/` or `watch -n0.2 ls
+   artifacts/<run-id>/`) until three `.raw.json` files exist (`coder-0`,
+   `tester-0`, `coder-1`). At that instant the tester's second invocation has
+   just started and is inside its 15-second scripted delay — that is the
+   window.
+4. In the worker's terminal, immediately press Ctrl-C once (or, from another
+   terminal, `pkill -f 'cmd/worker'` to also catch the `go run`-compiled
+   child process under `go-build` caches) to kill it before the 15 seconds
+   elapse. Either works: the worker's default `WorkerStopTimeout` is `0`, so
+   the process exits without waiting for the in-flight activity, abandoning
+   it exactly as a hard crash would.
+
+### Reproducing it reliably (scripted)
+
+The two-step "watch, then separately type the kill command" flow above is
+easy for a human but was too slow the first two times we scripted it here:
+by the time a separate tool call issued the kill, the 15-second delay had
+already elapsed and the run had already completed end-to-end, so no crash
+was actually induced. What worked was combining detection and kill into one
+non-interactive shell loop with no round trip in between, and killing by
+process pattern (`pkill -f`) rather than by a captured PID (an earlier
+attempt to `kill -9 $PID1 $PID2` from a variable failed silently under zsh,
+which — unlike bash — does not word-split an unquoted multi-word variable).
+This is the exact script used for the run documented below; run it in place
+of steps 3-4 above for a dependable repro:
+
+```sh
+LOG=/tmp/tbot-starter.log
+go run ./cmd/starter -config examples/critic-loop.json \
+  -task "Implement a FizzBuzz CLI and make the tests pass" > "$LOG" 2>&1 &
+
+# Wait for the run ID to appear in the starter's output.
+until RUNID=$(grep -oE 'run_id=[0-9a-f-]+' "$LOG" | cut -d= -f2) && [ -n "$RUNID" ]; do
+  sleep 0.05
+done
+DIR="artifacts/$RUNID"
+
+# Poll tightly; kill the instant the third artifact appears, in the same loop.
+until [ "$(ls "$DIR" 2>/dev/null | grep -c raw.json)" -ge 3 ]; do
+  sleep 0.02
+done
+pkill -9 -f 'cmd/worker'
+pkill -9 -f 'go-build.*/worker$'
+echo "killed worker for run $RUNID"
+```
+
+### What to look for
+
+Whichever way you triggered the kill, the aftermath is the same:
+
+1. `temporal workflow describe -w <id>` reports
    `WORKFLOW_EXECUTION_STATUS_RUNNING` with one pending activity
    (`RunAgent`, state `Started`) assigned to the now-dead worker's identity,
    and `temporal workflow query -w <id> --type GetState` fails with
    `no poller seen for task queue recently, worker may be down`.
-6. Restart the worker (`make worker-mock`). Within seconds it picks up the
+2. Restart the worker (`make worker-mock`). Within seconds it picks up the
    pending activity task, the tester's second invocation completes, and the
    workflow finishes: `temporal workflow describe` reports
    `WORKFLOW_EXECUTION_STATUS_COMPLETED` with result outcome `COMPLETED`,
    final agent `tester`, final status `TESTED`.
-7. `temporal workflow show -w <id>` shows the full event history has exactly
+3. `temporal workflow show -w <id>` shows the full event history has exactly
    8 `ActivityTaskScheduled`, 8 `ActivityTaskStarted`, and 8
    `ActivityTaskCompleted` events (2 activities per agent invocation —
    `RunAgent` and `ValidateOutput` — across 4 invocations). Every earlier
