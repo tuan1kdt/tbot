@@ -4,8 +4,31 @@ Config-driven multi-agent orchestration engine on Temporal (Go).
 
 tbot interprets a declarative JSON workflow config — agents with roles, typed
 response schemas, state-machine edges, iteration budgets, human-in-the-loop
-signals — and coordinates AI coding agents (Claude Code, Cursor) as a durable
-Temporal workflow that survives crashes and resumes exactly where it left off.
+signals — and coordinates AI coding agents as a durable Temporal workflow
+that survives crashes and resumes exactly where it left off. See
+[`docs/architecture.md`](docs/architecture.md) for the full design: the
+layers, the state machine, the two retry mechanisms, determinism rules,
+worktrees, and artifacts.
+
+**What works today:** the config loader and its two-layer validation; the
+workflow interpreter (state machine, validation-retry, critic-loop and
+need-info budgets, `GetState` query); the `mock` harness (scripted, no CLI
+or API key needed) and the real **`claude-code`** harness, whose JSON output
+shape was confirmed against a live `claude` invocation; per-agent git
+worktrees with branch-chaining and cleanup; `PublishArtifact`, which copies
+an agent's `diff`/`report` artifacts out of its worktree before cleanup so
+they survive the run; worker/starter/signal CLIs; and a live-verified
+crash-resume property (a killed worker resumes a run with no duplicated
+work) plus a live-verified `NEED_INFO` human-in-the-loop pause/resume/escalate
+cycle.
+
+**What doesn't (yet):** the **`cursor`** harness is implemented against
+`cursor-agent --help`'s documented flags, but its actual JSON output shape
+is **unverified** — the live probe needed to confirm it was blocked by an
+unauthenticated CLI on the development machine (see the Known Gaps section
+of the architecture doc). The **`codex`** harness is a registered stub only:
+`config.KnownHarnesses` lists it and a config naming it loads fine, but
+running it always returns "not implemented".
 
 ## Prerequisites
 
@@ -127,6 +150,14 @@ name is the Temporal *run* ID printed by the starter, not the workflow ID).
 For the example config that means four files once the run completes:
 `coder-0.raw.json`, `tester-0.raw.json`, `coder-1.raw.json`,
 `tester-1.raw.json`. `artifacts/` is gitignored.
+
+If an agent's envelope names `diff` or `report` artifacts (files inside its
+worktree), the `PublishArtifact` activity copies them into
+`artifacts/<run-id>/<agent>-<basename>` and rewrites their refs to that path
+before the run's worktrees are cleaned up — see "Artifacts" in
+[`docs/architecture.md`](docs/architecture.md) for exactly what gets
+rewritten, skipped, and why. `branch` artifacts need no such rescue: cleanup
+deliberately keeps a run's branches.
 
 ## Human-in-the-loop (NEED_INFO)
 

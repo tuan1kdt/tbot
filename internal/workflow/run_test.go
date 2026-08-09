@@ -97,6 +97,15 @@ func newTestEnv(t *testing.T) *testsuite.TestWorkflowEnvironment {
 		},
 		activity.RegisterOptions{Name: activities.CleanupWorktreesActivity},
 	)
+	env.RegisterActivityWithOptions(
+		func(_ context.Context, in activities.PublishArtifactInput) (activities.PublishArtifactOutput, error) {
+			// Pass-through default: tests that don't care about publishing
+			// (most of them) see the envelope's artifacts unchanged rather
+			// than a zero value that would silently drop them.
+			return activities.PublishArtifactOutput{Artifacts: in.Artifacts}, nil
+		},
+		activity.RegisterOptions{Name: activities.PublishArtifactActivity},
+	)
 	return env
 }
 
@@ -673,6 +682,91 @@ func TestRun_EmptyRepoPath_NoWorktreeActivities(t *testing.T) {
 	result := mustGetResult(t, env)
 	if result.Outcome != workflow.OutcomeCompleted {
 		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+}
+
+// fakePublishArtifact returns a PublishArtifact mock that records every
+// input it sees (guarded by mu) and rewrites every non-branch ref to a
+// deterministic fake published path, so a test can assert the final
+// RunResult.Artifacts carries the *rewritten* refs rather than the
+// envelope's originals.
+func fakePublishArtifact(mu *sync.Mutex, calls *[]activities.PublishArtifactInput) func(context.Context, activities.PublishArtifactInput) (activities.PublishArtifactOutput, error) {
+	return func(_ context.Context, in activities.PublishArtifactInput) (activities.PublishArtifactOutput, error) {
+		mu.Lock()
+		*calls = append(*calls, in)
+		mu.Unlock()
+
+		rewritten := make([]config.ArtifactRef, len(in.Artifacts))
+		for i, ref := range in.Artifacts {
+			if ref.Type == "branch" {
+				rewritten[i] = ref
+				continue
+			}
+			rewritten[i] = config.ArtifactRef{Type: ref.Type, Ref: "/artifacts/published/" + ref.Ref}
+		}
+		return activities.PublishArtifactOutput{Artifacts: rewritten}, nil
+	}
+}
+
+func TestRun_PublishArtifactRewritesFinalArtifacts(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var pubCalls []activities.PublishArtifactInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		},
+	)
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(context.Context, activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{
+				Status:  config.StatusCompleted,
+				Message: "done",
+				Artifacts: []config.ArtifactRef{
+					{Type: "diff", Ref: "patch.diff"},
+					{Type: "branch", Ref: "tbot/xyz/coder"},
+				},
+			}}, nil
+		},
+	)
+	env.OnActivity(activities.PublishArtifactActivity, anyArg, anyArg).Return(fakePublishArtifact(&mu, &pubCalls))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	want := []config.ArtifactRef{
+		{Type: "diff", Ref: "/artifacts/published/patch.diff"},
+		{Type: "branch", Ref: "tbot/xyz/coder"},
+	}
+	if len(result.Artifacts) != len(want) {
+		t.Fatalf("Artifacts = %+v, want %+v", result.Artifacts, want)
+	}
+	for i := range want {
+		if result.Artifacts[i] != want[i] {
+			t.Fatalf("Artifacts[%d] = %+v, want %+v", i, result.Artifacts[i], want[i])
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pubCalls) != 1 {
+		t.Fatalf("PublishArtifact call count = %d, want 1", len(pubCalls))
+	}
+	if pubCalls[0].AgentName != "coder" || pubCalls[0].RunID == "" {
+		t.Fatalf("pubCalls[0] = %+v, want AgentName=coder and non-empty RunID", pubCalls[0])
 	}
 }
 

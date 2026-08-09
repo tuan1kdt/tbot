@@ -15,6 +15,7 @@ import (
 	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/harness"
 	"github.com/tuanla/tbot/internal/harness/claudecode"
+	"github.com/tuanla/tbot/internal/harness/codex"
 	"github.com/tuanla/tbot/internal/harness/cursor"
 	"github.com/tuanla/tbot/internal/harness/mock"
 	"github.com/tuanla/tbot/internal/workflow"
@@ -28,26 +29,22 @@ func main() {
 }
 
 func run() error {
-	reg := harness.NewRegistry()
-
-	var registered []string
-
-	// claude-code needs no configuration to register: a missing `claude`
-	// binary on PATH only surfaces later, as an activity error on the first
-	// run that actually uses it, not as a startup failure here.
-	if err := reg.Register(claudecode.New("")); err != nil {
-		return fmt.Errorf("register claude-code harness: %w", err)
+	// claude-code, cursor, and codex all need no configuration to register:
+	// a missing CLI binary on PATH (or, for codex, the fact that it's a
+	// stub with no real implementation at all) only surfaces later, as an
+	// activity error on the first run that actually invokes it, not as a
+	// startup failure here. harness.Default registers all three from one
+	// call, so this list and the registry-coverage test in
+	// internal/harness build the same set rather than two that could drift
+	// apart.
+	reg, registered, err := harness.Default(
+		claudecode.New(""),
+		cursor.New(""),
+		codex.New(),
+	)
+	if err != nil {
+		return fmt.Errorf("register default harnesses: %w", err)
 	}
-	registered = append(registered, "claude-code")
-
-	// cursor needs no configuration to register either: a missing
-	// `cursor-agent` binary on PATH (or one that isn't authenticated) only
-	// surfaces later, as an activity error on the first run that actually
-	// uses it, not as a startup failure here.
-	if err := reg.Register(cursor.New("")); err != nil {
-		return fmt.Errorf("register cursor harness: %w", err)
-	}
-	registered = append(registered, "cursor")
 
 	if scriptPath := os.Getenv("TBOT_MOCK_SCRIPT"); scriptPath != "" {
 		script, err := mock.LoadScript(scriptPath)

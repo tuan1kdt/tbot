@@ -125,6 +125,10 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 			StartToCloseTimeout: 5 * time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 		}),
+		publishCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: time.Minute,
+			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		}),
 	}
 
 	// 5. Loop the state machine until an outcome is reached.
@@ -174,6 +178,7 @@ type runner struct {
 	runAgentCtx workflow.Context
 	validateCtx workflow.Context
 	worktreeCtx workflow.Context
+	publishCtx  workflow.Context
 
 	loopsTaken int // global count of loop-edge traversals for the whole run
 
@@ -320,6 +325,27 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 			as = r.state.Agents[agent]
 			as.LastStatus = res.Envelope.Status
 			r.state.Agents[agent] = as
+
+			// Rewrite the envelope's artifact refs before anything downstream
+			// (the final RunResult, in particular) sees them: diff/report
+			// refs name files inside workdir, which is a disposable worktree
+			// when worktrees are on, and die with it at cleanup otherwise.
+			publishIn := activities.PublishArtifactInput{
+				RunID:     r.runID,
+				AgentName: agent,
+				Workdir:   workdir,
+				Artifacts: res.Envelope.Artifacts,
+			}
+			var pubOut activities.PublishArtifactOutput
+			if err := workflow.ExecuteActivity(r.publishCtx, activities.PublishArtifactActivity, publishIn).Get(r.ctx, &pubOut); err != nil {
+				return config.Envelope{}, RunResult{
+					Outcome:    OutcomeFailed,
+					FinalAgent: agent,
+					Message:    fmt.Sprintf("agent %q: PublishArtifact activity failed: %v", agent, err),
+				}, false
+			}
+			res.Envelope.Artifacts = pubOut.Artifacts
+
 			return res.Envelope, RunResult{}, true
 		}
 
