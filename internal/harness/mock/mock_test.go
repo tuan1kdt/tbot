@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,25 @@ func TestRun_NegativeInvocationErrors(t *testing.T) {
 	_, err := h.Run(context.Background(), harness.RunRequest{AgentName: "coder", Invocation: -1})
 	if err == nil {
 		t.Fatal("Run: want error for negative invocation, got nil")
+	}
+}
+
+// TestRun_MissingAgentCheckedBeforeNegativeInvocation asserts the brief's
+// exact check order: the agent/step-list lookup (step 1) happens before the
+// negative-invocation check (step 2). A request that is both for an
+// unregistered agent and carries a negative invocation must report the
+// missing agent, not the negative invocation.
+func TestRun_MissingAgentCheckedBeforeNegativeInvocation(t *testing.T) {
+	h := New(Script{
+		"coder": {{Envelope: config.Envelope{Status: config.StatusCompleted}}},
+	})
+
+	_, err := h.Run(context.Background(), harness.RunRequest{AgentName: "tester", Invocation: -1})
+	if err == nil {
+		t.Fatal("Run: want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "tester") {
+		t.Errorf("error %q does not name the missing agent %q; want agent lookup to be checked before the invocation", err.Error(), "tester")
 	}
 }
 

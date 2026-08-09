@@ -57,13 +57,13 @@ func (h *Harness) Name() string { return "mock" }
 // adapters; the mock honours only ctx cancellation/deadline for its
 // scripted delay.
 func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, error) {
-	if req.Invocation < 0 {
-		return "", fmt.Errorf("mock: invocation %d is negative", req.Invocation)
-	}
-
 	steps, ok := h.script[req.AgentName]
 	if !ok || len(steps) == 0 {
 		return "", fmt.Errorf("mock: no script for agent %q", req.AgentName)
+	}
+
+	if req.Invocation < 0 {
+		return "", fmt.Errorf("mock: invocation %d is negative", req.Invocation)
 	}
 
 	idx := req.Invocation
