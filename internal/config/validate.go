@@ -49,12 +49,43 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("edge[%d]: duplicate (from, on) pair (from=%q, on=%q)", i, edge.From, edge.On))
 		}
 		seen[key] = true
+
+		if edge.Wait != "" && edge.Signal != "" {
+			errs = append(errs, fmt.Errorf("edge[%d]: wait and signal are mutually exclusive", i))
+		}
+		if edge.Wait != "" {
+			if d, err := time.ParseDuration(edge.Wait); err != nil {
+				errs = append(errs, fmt.Errorf("edge[%d]: wait: invalid duration %q: %w", i, edge.Wait, err))
+			} else if d <= 0 {
+				errs = append(errs, fmt.Errorf("edge[%d]: wait: must be > 0, got %q", i, edge.Wait))
+			}
+		}
+		if edge.Signal != "" {
+			if edge.Signal == ReservedSignalName {
+				errs = append(errs, fmt.Errorf("edge[%d]: signal: %q is reserved for human answers", i, ReservedSignalName))
+			}
+			if edge.To == "human" {
+				errs = append(errs, fmt.Errorf("edge[%d]: signal edges must not have to: \"human\"", i))
+			}
+		}
 	}
 
 	if d, err := time.ParseDuration(c.Budgets.NeedInfoTimeout); err != nil {
 		errs = append(errs, fmt.Errorf("budgets.need_info_timeout: invalid duration %q: %w", c.Budgets.NeedInfoTimeout, err))
 	} else if d <= 0 {
 		errs = append(errs, fmt.Errorf("budgets.need_info_timeout: must be > 0, got %q", c.Budgets.NeedInfoTimeout))
+	}
+
+	hasSignalEdge := slices.ContainsFunc(c.Edges, func(e Edge) bool { return e.Signal != "" })
+	if hasSignalEdge && c.Budgets.SignalTimeout == "" {
+		errs = append(errs, errors.New("budgets.signal_timeout: required because at least one edge sets signal"))
+	}
+	if c.Budgets.SignalTimeout != "" {
+		if d, err := time.ParseDuration(c.Budgets.SignalTimeout); err != nil {
+			errs = append(errs, fmt.Errorf("budgets.signal_timeout: invalid duration %q: %w", c.Budgets.SignalTimeout, err))
+		} else if d <= 0 {
+			errs = append(errs, fmt.Errorf("budgets.signal_timeout: must be > 0, got %q", c.Budgets.SignalTimeout))
+		}
 	}
 
 	if startValid {

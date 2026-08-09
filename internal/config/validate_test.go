@@ -127,6 +127,88 @@ func TestValidate(t *testing.T) {
 			wantSubstr: []string{"need_info_timeout", "must be > 0"},
 		},
 		{
+			name: "wait edge is valid",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "coder", On: StatusFailed, To: "coder", Wait: "2m"})
+			},
+			wantValid: true,
+		},
+		{
+			name: "signal edge with signal_timeout is valid",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "tester", On: StatusCompleted, To: "coder", Signal: "pr-approved"})
+				c.Budgets.SignalTimeout = "1h"
+			},
+			wantValid: true,
+		},
+		{
+			name: "wait and signal are mutually exclusive",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "coder", On: StatusFailed, To: "coder", Wait: "2m", Signal: "pr-approved"})
+				c.Budgets.SignalTimeout = "1h"
+			},
+			wantSubstr: []string{"wait and signal are mutually exclusive"},
+		},
+		{
+			name: "wait does not parse",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "coder", On: StatusFailed, To: "coder", Wait: "soon"})
+			},
+			wantSubstr: []string{"wait", "invalid duration", "soon"},
+		},
+		{
+			name: "wait not positive",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "coder", On: StatusFailed, To: "coder", Wait: "-5s"})
+			},
+			wantSubstr: []string{"wait", "must be > 0"},
+		},
+		{
+			name: "signal collides with reserved name",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "tester", On: StatusCompleted, To: "coder", Signal: "human-answer"})
+				c.Budgets.SignalTimeout = "1h"
+			},
+			wantSubstr: []string{"signal", "human-answer", "reserved"},
+		},
+		{
+			name: "signal edge must not target human",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "tester", On: StatusCompleted, To: "human", Signal: "pr-approved"})
+				c.Budgets.SignalTimeout = "1h"
+			},
+			wantSubstr: []string{"signal edges must not have to: \"human\""},
+		},
+		{
+			name: "signal edge requires signal_timeout",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "tester", On: StatusCompleted, To: "coder", Signal: "pr-approved"})
+			},
+			wantSubstr: []string{"signal_timeout", "required"},
+		},
+		{
+			name: "signal_timeout without signal edges is valid",
+			mutate: func(c *Config) {
+				c.Budgets.SignalTimeout = "1h"
+			},
+			wantValid: true,
+		},
+		{
+			name: "signal_timeout does not parse",
+			mutate: func(c *Config) {
+				c.Budgets.SignalTimeout = "not-a-duration"
+			},
+			wantSubstr: []string{"signal_timeout", "invalid duration"},
+		},
+		{
+			name: "signal_timeout not positive",
+			mutate: func(c *Config) {
+				c.Edges = append(c.Edges, Edge{From: "tester", On: StatusCompleted, To: "coder", Signal: "pr-approved"})
+				c.Budgets.SignalTimeout = "0s"
+			},
+			wantSubstr: []string{"signal_timeout", "must be > 0"},
+		},
+		{
 			name: "aggregates distinct violations",
 			mutate: func(c *Config) {
 				a := c.Agents["coder"]
