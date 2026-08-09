@@ -15,6 +15,7 @@ import (
 	"github.com/tuanla/tbot/internal/config"
 	"github.com/tuanla/tbot/internal/extract"
 	"github.com/tuanla/tbot/internal/harness"
+	"github.com/tuanla/tbot/internal/harness/harnesstest"
 )
 
 // writeFakeBinary writes script (a #!-prefixed shell script) to a file named
@@ -22,11 +23,7 @@ import (
 // its path. Tests use this instead of the real claude CLI.
 func writeFakeBinary(t *testing.T, script string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake binary: %v", err)
-	}
-	return path
+	return harnesstest.WriteFakeBinary(t, "claude", script)
 }
 
 func TestName(t *testing.T) {
@@ -246,7 +243,14 @@ func TestRun_TimeoutKillsProcessGroup(t *testing.T) {
 	script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 5\n", pidFile)
 	bin := writeFakeBinary(t, script)
 
-	const testTimeout = 500 * time.Millisecond
+	// 1s: matches the cursor adapter's equivalent test. A shorter value
+	// (previously 500ms) flakes now that this package's and cursor's
+	// identical tests can race concurrently under `go test ./...` — the
+	// fake script's fork+exec+"echo $$ > pidfile" sequence (which must
+	// complete before the timeout fires, or there is no pid to check) loses
+	// the CPU under that contention. 1s keeps comfortable headroom while
+	// staying well under the "couple of seconds" test-suite budget.
+	const testTimeout = 1 * time.Second
 
 	h := New(bin)
 	start := time.Now()

@@ -15,6 +15,7 @@ import (
 	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/harness"
 	"github.com/tuanla/tbot/internal/harness/claudecode"
+	"github.com/tuanla/tbot/internal/harness/cursor"
 	"github.com/tuanla/tbot/internal/harness/mock"
 	"github.com/tuanla/tbot/internal/workflow"
 )
@@ -38,6 +39,15 @@ func run() error {
 		return fmt.Errorf("register claude-code harness: %w", err)
 	}
 	registered = append(registered, "claude-code")
+
+	// cursor needs no configuration to register either: a missing
+	// `cursor-agent` binary on PATH (or one that isn't authenticated) only
+	// surfaces later, as an activity error on the first run that actually
+	// uses it, not as a startup failure here.
+	if err := reg.Register(cursor.New("")); err != nil {
+		return fmt.Errorf("register cursor harness: %w", err)
+	}
+	registered = append(registered, "cursor")
 
 	if scriptPath := os.Getenv("TBOT_MOCK_SCRIPT"); scriptPath != "" {
 		script, err := mock.LoadScript(scriptPath)
