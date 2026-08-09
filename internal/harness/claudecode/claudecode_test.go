@@ -43,25 +43,44 @@ func TestNew_EmptyBinaryDefaultsToPath(t *testing.T) {
 	}
 }
 
-// TestRun_Success feeds the adapter a realistic claude `--output-format
-// json` wrapper: an object with a "result" string field holding a fenced
-// JSON envelope. It asserts Run returns that stdout byte-for-byte, and that
-// extract.Object (the real unwrapper the RunAgent/ValidateOutput activities
-// use) can pull the envelope out of it end to end.
-func TestRun_Success(t *testing.T) {
-	envelope := `{"status":"COMPLETED","message":"ok"}`
-	fenced := "```json\n" + envelope + "\n```"
-	wrapper := map[string]any{
-		"type":            "result",
-		"subtype":         "success",
-		"is_error":        false,
-		"duration_ms":     1234,
-		"duration_api_ms": 1000,
-		"num_turns":       1,
-		"result":          fenced,
-		"session_id":      "test-session",
-		"total_cost_usd":  0.001,
+// realWrapperFixture returns a fixture matching the *actual, observed*
+// stdout of `claude -p <prompt> --output-format json`: a flat object with
+// no top-level "status" key, and a "result" field holding a plain,
+// UNFENCED JSON string. This was confirmed by a live probe (see the task
+// report) — verbatim (usage/modelUsage trimmed to keep the fixture
+// readable; every field that matters to extraction is unchanged):
+//
+//	{"is_error":false,"duration_api_ms":5467,"num_turns":1,"stop_reason":"end_turn",
+//	"session_id":"4a64eaec-26dd-4785-ae89-318775a4b5ea","total_cost_usd":0.66293,
+//	"usage":{...},"modelUsage":{...},"permission_denials":[],
+//	"terminal_reason":"completed","subtype":"success","api_error_status":null,
+//	"result":"{\"status\":\"COMPLETED\",\"message\":\"ok\"}","ttft_ms":5190,
+//	"type":"result","duration_ms":7120,"uuid":"ecd9ecfe-5701-4fdf-889b-a044b7fdbd66"}
+func realWrapperFixture(resultEnvelope string) map[string]any {
+	return map[string]any{
+		"is_error":           false,
+		"duration_api_ms":    5467,
+		"num_turns":          1,
+		"stop_reason":        "end_turn",
+		"session_id":         "4a64eaec-26dd-4785-ae89-318775a4b5ea",
+		"total_cost_usd":     0.66293,
+		"permission_denials": []any{},
+		"terminal_reason":    "completed",
+		"subtype":            "success",
+		"api_error_status":   nil,
+		"result":             resultEnvelope,
+		"ttft_ms":            5190,
+		"type":               "result",
+		"duration_ms":        7120,
+		"uuid":               "ecd9ecfe-5701-4fdf-889b-a044b7fdbd66",
 	}
+}
+
+// runSuccessFixture writes wrapper as the fake claude binary's stdout,
+// invokes the adapter, and returns Run's output alongside the wrapper's
+// exact expected bytes.
+func runSuccessFixture(t *testing.T, wrapper map[string]any) (out, want string) {
+	t.Helper()
 	wrapperJSON, err := json.Marshal(wrapper)
 	if err != nil {
 		t.Fatalf("marshal wrapper fixture: %v", err)
@@ -71,17 +90,19 @@ func TestRun_Success(t *testing.T) {
 	bin := writeFakeBinary(t, script)
 
 	h := New(bin)
-	out, err := h.Run(context.Background(), harness.RunRequest{Prompt: "say ok"})
+	out, err = h.Run(context.Background(), harness.RunRequest{Prompt: "say ok"})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	return out, string(wrapperJSON) + "\n"
+}
 
-	want := string(wrapperJSON) + "\n"
-	if out != want {
-		t.Fatalf("Run stdout = %q, want %q", out, want)
-	}
-
-	obj, err := extract.Object(out)
+// assertExtractsEnvelope asserts extract.Object (the real unwrapper the
+// RunAgent/ValidateOutput activities use) can pull a COMPLETED/"ok"
+// envelope out of raw.
+func assertExtractsEnvelope(t *testing.T, raw string) {
+	t.Helper()
+	obj, err := extract.Object(raw)
 	if err != nil {
 		t.Fatalf("extract.Object(Run output): %v", err)
 	}
@@ -92,6 +113,43 @@ func TestRun_Success(t *testing.T) {
 	if env.Status != config.StatusCompleted || env.Message != "ok" {
 		t.Errorf("extracted envelope = %+v, want status=%s message=ok", env, config.StatusCompleted)
 	}
+}
+
+// TestRun_Success feeds the adapter the confirmed-real claude
+// `--output-format json` wrapper shape: a flat object, no top-level
+// "status" key, and a "result" field holding a plain, unfenced JSON string
+// (see realWrapperFixture for the live-probed original this is modelled
+// on). It asserts Run returns that stdout byte-for-byte, and that
+// extract.Object can pull the envelope out of it — proving the real,
+// observed end-to-end shape works, not a hypothetical one.
+func TestRun_Success(t *testing.T) {
+	envelope := `{"status":"COMPLETED","message":"ok"}`
+	wrapper := realWrapperFixture(envelope)
+
+	out, want := runSuccessFixture(t, wrapper)
+	if out != want {
+		t.Fatalf("Run stdout = %q, want %q", out, want)
+	}
+
+	assertExtractsEnvelope(t, out)
+}
+
+// TestRun_Success_FencedEnvelope is a defensive companion to TestRun_Success:
+// it was not observed live, but extract.Object documents support for a
+// fenced ```json envelope inside "result" too (some prompts or models may
+// produce one), so this guards that path doesn't silently break. This is
+// hypothetical coverage, not a second confirmed shape.
+func TestRun_Success_FencedEnvelope(t *testing.T) {
+	envelope := `{"status":"COMPLETED","message":"ok"}`
+	fenced := "```json\n" + envelope + "\n```"
+	wrapper := realWrapperFixture(fenced)
+
+	out, want := runSuccessFixture(t, wrapper)
+	if out != want {
+		t.Fatalf("Run stdout = %q, want %q", out, want)
+	}
+
+	assertExtractsEnvelope(t, out)
 }
 
 // TestRun_Arguments asserts the adapter invokes the CLI with exactly the

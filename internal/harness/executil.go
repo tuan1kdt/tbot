@@ -100,10 +100,17 @@ func killGroup(cmd *exec.Cmd) {
 }
 
 // exitDesc formats err (the result of cmd.Wait on a failed process) for use
-// in an error message, naming the exit code when available.
+// in an error message, naming the exit code when available. A process
+// killed by a signal (e.g. SIGKILL, SIGSEGV) reports ExitCode() == -1,
+// which alone would read as the unhelpful "exited with code -1"; exitDesc
+// detects that case and names the signal instead.
 func exitDesc(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			sig := ws.Signal()
+			return fmt.Sprintf("was killed by signal %d (%s)", int(sig), sig)
+		}
 		return fmt.Sprintf("exited with code %d", exitErr.ExitCode())
 	}
 	return fmt.Sprintf("failed: %v", err)
