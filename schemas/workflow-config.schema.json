@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tuanla/tbot/schemas/workflow-config.schema.json",
+  "title": "tbot workflow config",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "start", "agents", "edges", "budgets"],
+  "properties": {
+    "version": {
+      "const": "1"
+    },
+    "start": {
+      "type": "string"
+    },
+    "agents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["harness", "prompt_template", "response_schema"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt_template": {
+            "type": "string",
+            "minLength": 1
+          },
+          "response_schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "on", "to"],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "on": {
+            "type": "string",
+            "enum": ["COMPLETED", "FAILED", "NEED_INFO", "TESTED", "BUG_DETECTED"]
+          },
+          "to": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["critic_loop_max", "validation_retry_max", "need_info_timeout"],
+      "properties": {
+        "critic_loop_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "validation_retry_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "need_info_timeout": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

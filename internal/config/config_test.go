@@ -1,0 +1,182 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestLoad_ExampleCriticLoop exercises Load against the real
+// examples/critic-loop.json and checks the resolved agent paths.
+func TestLoad_ExampleCriticLoop(t *testing.T) {
+	const exampleRel = "../../examples/critic-loop.json"
+
+	cfg, err := Load(exampleRel)
+	if err != nil {
+		t.Fatalf("Load(%q) returned error: %v", exampleRel, err)
+	}
+
+	exampleAbs, err := filepath.Abs(exampleRel)
+	if err != nil {
+		t.Fatalf("filepath.Abs(%q): %v", exampleRel, err)
+	}
+	exampleDir := filepath.Dir(exampleAbs)
+	repoRoot := filepath.Dir(exampleDir)
+
+	if cfg.Version != "1" {
+		t.Errorf("Version = %q, want %q", cfg.Version, "1")
+	}
+	if cfg.Start != "coder" {
+		t.Errorf("Start = %q, want %q", cfg.Start, "coder")
+	}
+
+	coder, ok := cfg.Agents["coder"]
+	if !ok {
+		t.Fatal("agents[coder] missing")
+	}
+	if !filepath.IsAbs(coder.PromptTemplate) {
+		t.Errorf("coder.PromptTemplate = %q, want absolute path", coder.PromptTemplate)
+	}
+	wantPrompt := filepath.Join(exampleDir, "prompts/coder.md")
+	if coder.PromptTemplate != wantPrompt {
+		t.Errorf("coder.PromptTemplate = %q, want %q", coder.PromptTemplate, wantPrompt)
+	}
+	if !filepath.IsAbs(coder.ResponseSchema) {
+		t.Errorf("coder.ResponseSchema = %q, want absolute path", coder.ResponseSchema)
+	}
+	wantSchema := filepath.Join(repoRoot, "schemas/responses/coder.json")
+	if coder.ResponseSchema != wantSchema {
+		t.Errorf("coder.ResponseSchema = %q, want %q", coder.ResponseSchema, wantSchema)
+	}
+
+	tester, ok := cfg.Agents["tester"]
+	if !ok {
+		t.Fatal("agents[tester] missing")
+	}
+	wantTesterPrompt := filepath.Join(exampleDir, "prompts/tester.md")
+	if tester.PromptTemplate != wantTesterPrompt {
+		t.Errorf("tester.PromptTemplate = %q, want %q", tester.PromptTemplate, wantTesterPrompt)
+	}
+	wantTesterSchema := filepath.Join(repoRoot, "schemas/responses/tester.json")
+	if tester.ResponseSchema != wantTesterSchema {
+		t.Errorf("tester.ResponseSchema = %q, want %q", tester.ResponseSchema, wantTesterSchema)
+	}
+}
+
+// TestLoad_AlreadyAbsolutePathLeftAsIs checks that Load does not rewrite an
+// already-absolute PromptTemplate/ResponseSchema.
+func TestLoad_AlreadyAbsolutePathLeftAsIs(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {
+				"harness": "mock",
+				"prompt_template": "/abs/prompt.md",
+				"response_schema": "schemas/coder.json"
+			}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "human"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m"
+		}
+	}`)
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	coder := cfg.Agents["coder"]
+	if coder.PromptTemplate != "/abs/prompt.md" {
+		t.Errorf("PromptTemplate = %q, want unchanged %q", coder.PromptTemplate, "/abs/prompt.md")
+	}
+	want := filepath.Join(dir, "schemas/coder.json")
+	if coder.ResponseSchema != want {
+		t.Errorf("ResponseSchema = %q, want %q", coder.ResponseSchema, want)
+	}
+}
+
+// TestLoad_SchemaFailures checks that layer-1 (JSON Schema) violations
+// surface as errors from Load.
+func TestLoad_SchemaFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		json    string
+		wantErr string
+	}{
+		{
+			name: "missing required field",
+			json: `{
+				"version": "1",
+				"start": "coder",
+				"agents": {
+					"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+				},
+				"edges": [
+					{"from": "coder", "on": "COMPLETED", "to": "human"}
+				]
+			}`,
+			wantErr: "budgets",
+		},
+		{
+			name: "bad enum value for edge.on",
+			json: `{
+				"version": "1",
+				"start": "coder",
+				"agents": {
+					"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+				},
+				"edges": [
+					{"from": "coder", "on": "NOT_A_STATUS", "to": "human"}
+				],
+				"budgets": {"critic_loop_max": 1, "validation_retry_max": 1, "need_info_timeout": "1m"}
+			}`,
+			wantErr: "on",
+		},
+		{
+			name: "wrong-typed field",
+			json: `{
+				"version": "1",
+				"start": "coder",
+				"agents": {
+					"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+				},
+				"edges": [
+					{"from": "coder", "on": "COMPLETED", "to": "human"}
+				],
+				"budgets": {"critic_loop_max": "five", "validation_retry_max": 1, "need_info_timeout": "1m"}
+			}`,
+			wantErr: "critic_loop_max",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.json")
+			writeFile(t, cfgPath, tc.json)
+
+			_, err := Load(cfgPath)
+			if err == nil {
+				t.Fatal("Load: want error, got nil")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Load error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}

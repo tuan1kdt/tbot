@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "start": "coder",
+  "agents": {
+    "coder": {
+      "harness": "mock",
+      "prompt_template": "prompts/coder.md",
+      "response_schema": "../schemas/responses/coder.json"
+    },
+    "tester": {
+      "harness": "mock",
+      "prompt_template": "prompts/tester.md",
+      "response_schema": "../schemas/responses/tester.json"
+    }
+  },
+  "edges": [
+    { "from": "coder", "on": "COMPLETED", "to": "tester" },
+    { "from": "tester", "on": "BUG_DETECTED", "to": "coder", "loop": true },
+    { "from": "*", "on": "NEED_INFO", "to": "human" }
+  ],
+  "budgets": {
+    "critic_loop_max": 5,
+    "validation_retry_max": 3,
+    "need_info_timeout": "30m"
+  }
+}
