@@ -14,6 +14,7 @@ import (
 
 	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/harness"
+	"github.com/tuanla/tbot/internal/harness/claudecode"
 	"github.com/tuanla/tbot/internal/harness/mock"
 	"github.com/tuanla/tbot/internal/workflow"
 )
@@ -29,6 +30,15 @@ func run() error {
 	reg := harness.NewRegistry()
 
 	var registered []string
+
+	// claude-code needs no configuration to register: a missing `claude`
+	// binary on PATH only surfaces later, as an activity error on the first
+	// run that actually uses it, not as a startup failure here.
+	if err := reg.Register(claudecode.New("")); err != nil {
+		return fmt.Errorf("register claude-code harness: %w", err)
+	}
+	registered = append(registered, "claude-code")
+
 	if scriptPath := os.Getenv("TBOT_MOCK_SCRIPT"); scriptPath != "" {
 		script, err := mock.LoadScript(scriptPath)
 		if err != nil {

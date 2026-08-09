@@ -54,11 +54,25 @@ Both `cmd/worker` and `cmd/starter` read `$TEMPORAL_ADDRESS` (default
 
 - `TBOT_MOCK_SCRIPT` (worker only): path to a mock harness script (see
   `examples/critic-loop.mock.json`). When set, the worker loads it and
-  registers the `mock` harness; a set-but-unloadable path is a fatal startup
-  error. When unset, the worker registers no harnesses (there are no real
-  harness adapters yet).
+  registers the `mock` harness *in addition to* `claude-code`; a
+  set-but-unloadable path is a fatal startup error. When unset, the worker
+  still registers `claude-code`, which needs no configuration to register —
+  a missing `claude` binary on `PATH` only surfaces as an activity error the
+  first time a run actually invokes it.
 - `TBOT_ARTIFACTS_DIR` (worker only): root directory for raw agent output.
   Defaults to `artifacts` (relative to the worker's working directory).
+
+### The `claude-code` harness runs fully unattended
+
+The `claude-code` harness (`internal/harness/claudecode`) invokes the real
+`claude` CLI with `--dangerously-skip-permissions`, which disables every
+interactive tool-use approval prompt. This is required for headless
+orchestration under Temporal — there is no human at a keyboard to click
+"allow" for a workflow activity — but it means an invocation can read,
+write, and delete files and run arbitrary shell commands inside its
+worktree with no per-action confirmation. That is only acceptable because
+each agent invocation runs inside its own disposable per-agent git worktree
+(from Task 8), never a shared checkout or anything outside it.
 
 ## Quickstart
 
