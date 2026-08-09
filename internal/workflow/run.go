@@ -25,6 +25,10 @@ const (
 	GetStateQuery     = "GetState"
 )
 
+// TaskQueue is the Temporal task queue the worker serves and the starter
+// targets.
+const TaskQueue = "tbot"
+
 // Run outcomes.
 const (
 	OutcomeCompleted       = "COMPLETED"

@@ -1,0 +1,10 @@
+{
+  "coder": [
+    { "envelope": { "status": "COMPLETED", "message": "Implemented fizzbuzz in main.go" } },
+    { "envelope": { "status": "COMPLETED", "message": "Fixed the multiples-of-15 case" } }
+  ],
+  "tester": [
+    { "envelope": { "status": "BUG_DETECTED", "message": "fizzbuzz(15) returned \"Fizz\", expected \"FizzBuzz\"" } },
+    { "envelope": { "status": "TESTED", "message": "All 12 cases pass" }, "delay_ms": 15000 }
+  ]
+}
