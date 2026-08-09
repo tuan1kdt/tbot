@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tuanla/tbot/schemas/responses/coder.json",
+  "title": "coder agent response envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "message"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["COMPLETED", "FAILED", "NEED_INFO"]
+    },
+    "message": {
+      "type": "string"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "ref"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["branch", "diff", "report"]
+          },
+          "ref": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
