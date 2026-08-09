@@ -13,10 +13,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/tuanla/tbot/internal/activities"
-	"github.com/tuanla/tbot/internal/harness"
-	"github.com/tuanla/tbot/internal/harness/claudecode"
-	"github.com/tuanla/tbot/internal/harness/codex"
-	"github.com/tuanla/tbot/internal/harness/cursor"
+	"github.com/tuanla/tbot/internal/harness/defaultset"
 	"github.com/tuanla/tbot/internal/harness/mock"
 	"github.com/tuanla/tbot/internal/workflow"
 )
@@ -33,15 +30,10 @@ func run() error {
 	// a missing CLI binary on PATH (or, for codex, the fact that it's a
 	// stub with no real implementation at all) only surfaces later, as an
 	// activity error on the first run that actually invokes it, not as a
-	// startup failure here. harness.Default registers all three from one
-	// call, so this list and the registry-coverage test in
-	// internal/harness build the same set rather than two that could drift
-	// apart.
-	reg, registered, err := harness.Default(
-		claudecode.New(""),
-		cursor.New(""),
-		codex.New(),
-	)
+	// startup failure here. defaultset.New builds this exact set from one
+	// call shared with internal/harness's KnownHarnesses coverage test, so
+	// the two can't independently drift.
+	reg, registered, err := defaultset.New()
 	if err != nil {
 		return fmt.Errorf("register default harnesses: %w", err)
 	}

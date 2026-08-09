@@ -109,6 +109,22 @@ func workdirBase(workdir string) (string, error) {
 // trusts to copy from. On success it returns the resolved absolute path to
 // an existing, readable file and an empty skip reason. Otherwise it returns
 // ("", reason) describing why the ref cannot be published.
+//
+// The containment check runs twice: once lexically (cheap, and gives a
+// clear "escapes workdir" reason for a plain ".." or absolute-elsewhere
+// ref before touching the filesystem at all), and again after resolving
+// every symlink in both base and the candidate with filepath.EvalSymlinks.
+// The second pass exists because the agent that produced ref has
+// unrestricted shell access inside its own worktree — that's exactly what
+// the headless full-auto flags grant it (see the claude-code/cursor
+// harness doc comments) — so it can create a symlink inside base pointing
+// anywhere on disk (workdir/leak.txt -> /etc/passwd, or into another
+// agent's worktree) and report a ref that is lexically inside base but
+// whose bytes come from wherever the link resolves. Skipping the symlink
+// check here would let a copy step (which follows symlinks, like any
+// os.ReadFile) smuggle those bytes into the durable artifacts directory.
+// A broken symlink, or any other EvalSymlinks failure, is treated as a
+// skip like a missing file — not a crash.
 func resolveArtifactRef(base, ref string) (resolved, skipReason string) {
 	candidate := ref
 	if !filepath.IsAbs(candidate) {
@@ -123,7 +139,19 @@ func resolveArtifactRef(base, ref string) (resolved, skipReason string) {
 		return "", fmt.Sprintf("escapes workdir %s", base)
 	}
 
-	info, err := os.Stat(candidate)
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Sprintf("resolve workdir: %v", err)
+	}
+	realCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Sprintf("not found (or a broken symlink): %v", err)
+	}
+	if !withinDir(realBase, realCandidate) {
+		return "", fmt.Sprintf("escapes workdir %s (via symlink)", base)
+	}
+
+	info, err := os.Stat(realCandidate)
 	if err != nil {
 		return "", fmt.Sprintf("not found: %v", err)
 	}
@@ -131,7 +159,7 @@ func resolveArtifactRef(base, ref string) (resolved, skipReason string) {
 		return "", "is a directory, not a file"
 	}
 
-	return candidate, ""
+	return realCandidate, ""
 }
 
 // withinDir reports whether path is dir itself or lies somewhere beneath it.

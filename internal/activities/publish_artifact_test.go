@@ -206,6 +206,111 @@ func TestPublishArtifact_TraversalRefIsSkippedNotCopied(t *testing.T) {
 	}
 }
 
+// TestPublishArtifact_AbsoluteRefOutsideWorkdirIsSkipped covers the other
+// half of the brief's escape wording ("a '..' traversal or an absolute path
+// outside it") — TestPublishArtifact_TraversalRefIsSkippedNotCopied above
+// only exercises the relative ".." form.
+func TestPublishArtifact_AbsoluteRefOutsideWorkdirIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "workdir")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatalf("mkdir workdir: %v", err)
+	}
+	secretPath := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("secret data"), 0o644); err != nil {
+		t.Fatalf("write secret file: %v", err)
+	}
+
+	artifactsDir := t.TempDir()
+	_, exec := newPublishEnv(t, artifactsDir)
+	in := activities.PublishArtifactInput{
+		RunID:     "run-1",
+		AgentName: "coder",
+		Workdir:   workdir,
+		Artifacts: []config.ArtifactRef{
+			{Type: "diff", Ref: secretPath}, // absolute, outside workdir
+		},
+	}
+
+	out, err := exec(in)
+	if err != nil {
+		t.Fatalf("PublishArtifact returned activity error, want a normal skipped result: %v", err)
+	}
+	if len(out.Artifacts) != 1 || out.Artifacts[0] != in.Artifacts[0] {
+		t.Fatalf("Artifacts = %+v, want the original absolute ref unchanged: %+v", out.Artifacts, in.Artifacts)
+	}
+	if len(out.Skipped) != 1 {
+		t.Fatalf("Skipped = %+v, want exactly one entry", out.Skipped)
+	}
+
+	entries, err := os.ReadDir(artifactsDir)
+	if err != nil {
+		t.Fatalf("read artifacts dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("artifacts dir has %d entries, want 0 (an absolute ref outside workdir must not be copied anywhere)", len(entries))
+	}
+}
+
+// TestPublishArtifact_SymlinkEscapeIsSkippedNotCopied covers the Critical
+// review finding: an agent has unrestricted shell access inside its own
+// worktree (that's what the headless full-auto harness flags grant it), so
+// it can create a symlink that is lexically inside workdir but resolves
+// outside it. The lexical containment check alone would miss this; the ref
+// must still be skipped, not copied, once symlinks are resolved.
+func TestPublishArtifact_SymlinkEscapeIsSkippedNotCopied(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "workdir")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatalf("mkdir workdir: %v", err)
+	}
+	secretPath := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("secret data"), 0o644); err != nil {
+		t.Fatalf("write secret file: %v", err)
+	}
+
+	linkPath := filepath.Join(workdir, "leak.txt")
+	if err := os.Symlink(secretPath, linkPath); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	artifactsDir := t.TempDir()
+	_, exec := newPublishEnv(t, artifactsDir)
+	in := activities.PublishArtifactInput{
+		RunID:     "run-1",
+		AgentName: "coder",
+		Workdir:   workdir,
+		Artifacts: []config.ArtifactRef{
+			{Type: "report", Ref: "leak.txt"}, // lexically inside workdir, resolves outside it
+		},
+	}
+
+	out, err := exec(in)
+	if err != nil {
+		t.Fatalf("PublishArtifact returned activity error, want a normal skipped result: %v", err)
+	}
+	if len(out.Artifacts) != 1 || out.Artifacts[0] != in.Artifacts[0] {
+		t.Fatalf("Artifacts = %+v, want the original symlink ref unchanged: %+v", out.Artifacts, in.Artifacts)
+	}
+	if len(out.Skipped) != 1 {
+		t.Fatalf("Skipped = %+v, want exactly one entry", out.Skipped)
+	}
+
+	entries, err := os.ReadDir(artifactsDir)
+	if err != nil {
+		t.Fatalf("read artifacts dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("artifacts dir has %d entries, want 0 (a symlink escape must not be copied anywhere)", len(entries))
+	}
+
+	// The secret file itself must be untouched.
+	gotBytes, err := os.ReadFile(secretPath)
+	if err != nil || string(gotBytes) != "secret data" {
+		t.Fatalf("secret file was modified or removed: %v, %q", err, gotBytes)
+	}
+}
+
 func TestPublishArtifact_UnknownTypeIsSkipped(t *testing.T) {
 	_, exec := newPublishEnv(t, t.TempDir())
 

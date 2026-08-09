@@ -1,55 +1,52 @@
-// package harness_test (not harness) so this file can import the concrete
-// adapter packages (claudecode, cursor, codex, mock) to build the real
-// registration set. Each of those packages imports internal/harness for the
-// Harness interface, so an internal test file (package harness) importing
-// them back would be a cycle; an external test package is a separate
-// compilation unit and has no such restriction.
-package harness_test
+package harness
 
 import (
+	"strings"
 	"testing"
-
-	"github.com/tuanla/tbot/internal/config"
-	"github.com/tuanla/tbot/internal/harness"
-	"github.com/tuanla/tbot/internal/harness/claudecode"
-	"github.com/tuanla/tbot/internal/harness/codex"
-	"github.com/tuanla/tbot/internal/harness/cursor"
-	"github.com/tuanla/tbot/internal/harness/mock"
 )
 
-// TestDefault_CoversKnownHarnesses asserts that the harnesses a worker
-// registers at startup — harness.Default's trio plus the mock harness
-// cmd/worker registers conditionally — cover every name in
-// config.KnownHarnesses. This is the assertion Task 4 deliberately deferred
-// until all four adapters (claude-code, cursor, codex, mock) existed; codex
-// (Task 12) was the last one.
-//
-// It calls harness.Default with the same constructors cmd/worker does,
-// rather than hand-building a second registry, so a future harness added to
-// KnownHarnesses but forgotten in cmd/worker's registration list fails this
-// test instead of only surfacing at runtime as "unknown harness".
-func TestDefault_CoversKnownHarnesses(t *testing.T) {
-	reg, registered, err := harness.Default(
-		claudecode.New(""),
-		cursor.New(""),
-		codex.New(),
-	)
+// TestDefault_RegistersInOrderAndReturnsNames exercises Default in
+// isolation, with stubHarness values (already defined in registry_test.go,
+// same package) rather than the real adapters: Default itself has no
+// knowledge of which harnesses config.KnownHarnesses expects — that
+// coverage assertion belongs to internal/harness/defaultset, the package
+// that actually builds the real set (see its doc comment for why Default
+// can't do that itself without an import cycle).
+func TestDefault_RegistersInOrderAndReturnsNames(t *testing.T) {
+	reg, names, err := Default(&stubHarness{name: "a"}, &stubHarness{name: "b"})
 	if err != nil {
 		t.Fatalf("Default: %v", err)
 	}
-	if err := reg.Register(mock.New(mock.Script{})); err != nil {
-		t.Fatalf("register mock: %v", err)
+	if len(names) != 2 || names[0] != "a" || names[1] != "b" {
+		t.Fatalf("names = %v, want [a b] in that order", names)
 	}
-	registered = append(registered, "mock")
-
-	if len(registered) != len(config.KnownHarnesses) {
-		t.Fatalf("registered %v (%d names), want %d matching config.KnownHarnesses %v",
-			registered, len(registered), len(config.KnownHarnesses), config.KnownHarnesses)
+	if _, err := reg.Get("a"); err != nil {
+		t.Errorf("Get(a): %v", err)
 	}
+	if _, err := reg.Get("b"); err != nil {
+		t.Errorf("Get(b): %v", err)
+	}
+}
 
-	for _, name := range config.KnownHarnesses {
-		if _, err := reg.Get(name); err != nil {
-			t.Errorf("config.KnownHarnesses includes %q, but the registry does not provide it: %v", name, err)
-		}
+func TestDefault_EmptyInput(t *testing.T) {
+	reg, names, err := Default()
+	if err != nil {
+		t.Fatalf("Default: %v", err)
+	}
+	if len(names) != 0 {
+		t.Fatalf("names = %v, want empty", names)
+	}
+	if _, err := reg.Get("anything"); err == nil {
+		t.Fatal("Get on an empty registry succeeded, want an error")
+	}
+}
+
+func TestDefault_DuplicateNameErrors(t *testing.T) {
+	_, _, err := Default(&stubHarness{name: "dup"}, &stubHarness{name: "dup"})
+	if err == nil {
+		t.Fatal("Default succeeded, want an error for a duplicate harness name")
+	}
+	if !strings.Contains(err.Error(), "dup") {
+		t.Errorf("error %q does not name the duplicate harness %q", err.Error(), "dup")
 	}
 }

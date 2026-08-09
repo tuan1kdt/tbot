@@ -47,10 +47,16 @@ subtree, not just the direct child). Each concrete adapter —
 `internal/harness/codex`, `internal/harness/mock` — lives in its own
 subpackage and imports the base `harness` package for the interface. The
 base package cannot import them back (that would be an import cycle), which
-is why the one place that needs to construct all of them —
-`harness.Default` plus `cmd/worker`'s conditional mock registration — lives
-in `cmd/worker` and a small exported constructor, not inside `harness`
-itself.
+is why the one place that constructs the always-on trio —
+`internal/harness/defaultset`'s `New` — is its own small package rather
+than living inside `harness` itself: `harness.Default` is a generic,
+adapter-agnostic "register these and collect their names" helper, and
+`defaultset.New` is the one canonical call to it that both `cmd/worker`'s
+real startup path and `defaultset`'s own `KnownHarnesses` coverage test
+share, so the two can't drift into registering different sets. The mock
+harness's registration stays in `cmd/worker` itself, conditioned on
+`$TBOT_MOCK_SCRIPT`, because that env-var handling is worker-startup
+policy, not part of the canonical construction.
 
 **`internal/extract`** is its own package, separate from `activities`,
 because it has a narrower and more stable job than "validate an agent's
