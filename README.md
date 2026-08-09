@@ -18,24 +18,34 @@ Temporal workflow that survives crashes and resumes exactly where it left off.
 `config.Load` (called only by the starter) resolves each agent's
 `prompt_template` and `response_schema` to **absolute paths on the machine
 running the starter**, and stores those absolute paths in the `Config` value
-passed as workflow input. The worker's `RunAgent` activity later opens that
-same absolute path with `os.ReadFile` when it renders the prompt — on
-whichever machine happens to run the worker. There is no step that ships the
-template/schema file contents through Temporal; only the resolved path
-travels.
+passed as workflow input. This constraint applies fully to `prompt_template`,
+but only partly to `response_schema` — the two are handled differently once
+they reach the worker:
 
-This means the worker and starter must run on the same machine, or on
-machines that mount an identical filesystem layout at those paths (e.g. a
-shared volume mounted at the same mount point). Splitting them across
-unrelated hosts or containers — the starter resolving
+- `prompt_template`: the worker's `RunAgent` activity opens that exact
+  absolute path with `os.ReadFile` (`internal/activities/run_agent.go`,
+  `renderPrompt`) to render the prompt. This file **must exist at that same
+  absolute path on the worker's machine**.
+- `response_schema`: the worker's `ValidateOutput` activity never reads the
+  resolved path from disk. It takes only `filepath.Base` of it (e.g.
+  `"coder.json"`) and looks that name up in the schemas compiled into the
+  worker binary (`internal/activities/validate_output.go`, `resolveSchema`).
+  The file need not exist on the worker at all — only its base name has to
+  match one of the embedded response schemas.
+
+So in practice the hard requirement is on prompt templates: the worker and
+starter must run on the same machine, or on machines that mount an identical
+filesystem layout at the prompt template paths (e.g. a shared volume mounted
+at the same mount point). Splitting them across unrelated hosts or
+containers — the starter resolving
 `/Users/alice/tbot/examples/prompts/coder.md` and a worker container that has
 no such path — fails with an opaque activity error such as `read prompt
 template ...: no such file or directory`, with nothing at the Temporal layer
 to explain why. The quickstart and crash-resume demo below both run the
 worker and starter from the same repo checkout, which satisfies this
-constraint trivially; keep that setup (or an equivalent shared filesystem)
-until a later task addresses distributing config files independently of the
-filesystem.
+constraint trivially; keep that setup (or an equivalent shared filesystem for
+prompt templates) until a later task addresses distributing config files
+independently of the filesystem.
 
 ## Environment variables
 
@@ -145,18 +155,22 @@ non-interactive shell loop with no round trip in between, and killing by
 process pattern (`pkill -f`) rather than by a captured PID (an earlier
 attempt to `kill -9 $PID1 $PID2` from a variable failed silently under zsh,
 which — unlike bash — does not word-split an unquoted multi-word variable).
-This is the exact script used for the run documented below; run it in place
-of steps 3-4 above for a dependable repro:
+This is the exact script used for the run documented below. It replaces
+steps 2-4 above in full — it starts the run itself (step 2), so run it
+_instead of_ (not in addition to) manually starting one, or you will launch
+a second, independent workflow:
 
 ```sh
 LOG=/tmp/tbot-starter.log
 go run ./cmd/starter -config examples/critic-loop.json \
   -task "Implement a FizzBuzz CLI and make the tests pass" > "$LOG" 2>&1 &
 
-# Wait for the run ID to appear in the starter's output.
-until RUNID=$(grep -oE 'run_id=[0-9a-f-]+' "$LOG" | cut -d= -f2) && [ -n "$RUNID" ]; do
+# Wait for the workflow ID and run ID to appear in the starter's output.
+until WFID=$(grep -oE 'id=tbot-[0-9]+' "$LOG" | cut -d= -f2) && [ -n "$WFID" ] \
+   && RUNID=$(grep -oE 'run_id=[0-9a-f-]+' "$LOG" | cut -d= -f2) && [ -n "$RUNID" ]; do
   sleep 0.05
 done
+echo "workflow id: $WFID   run id: $RUNID"
 DIR="artifacts/$RUNID"
 
 # Poll tightly; kill the instant the third artifact appears, in the same loop.
@@ -165,8 +179,13 @@ until [ "$(ls "$DIR" 2>/dev/null | grep -c raw.json)" -ge 3 ]; do
 done
 pkill -9 -f 'cmd/worker'
 pkill -9 -f 'go-build.*/worker$'
-echo "killed worker for run $RUNID"
+echo "killed worker for workflow $WFID (run $RUNID)"
 ```
+
+`$WFID` is the value the "What to look for" commands below need for `-w
+<id>` — Temporal's `-w`/`--workflow-id` flag takes the workflow ID
+(`tbot-<nanoseconds>`), not the run ID (`$RUNID`, a UUID); the two are
+different identifiers and only the workflow ID is accepted there.
 
 ### What to look for
 
