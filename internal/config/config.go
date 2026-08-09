@@ -34,11 +34,16 @@ type Agent struct {
 }
 
 // Edge is a state-machine transition triggered by an agent's response status.
+// At most one of Wait and Signal may be set: Wait pauses for a fixed duration
+// before invoking To; Signal parks the workflow until the named external
+// Temporal signal arrives.
 type Edge struct {
-	From string `json:"from"`
-	On   string `json:"on"`
-	To   string `json:"to"`
-	Loop bool   `json:"loop,omitempty"`
+	From   string `json:"from"`
+	On     string `json:"on"`
+	To     string `json:"to"`
+	Loop   bool   `json:"loop,omitempty"`
+	Wait   string `json:"wait,omitempty"`   // Go duration, e.g. "2m"
+	Signal string `json:"signal,omitempty"` // Temporal signal name, e.g. "pr-approved"
 }
 
 // Budgets bounds retries and wait times for a workflow run.
@@ -46,12 +51,19 @@ type Budgets struct {
 	CriticLoopMax      int    `json:"critic_loop_max"`
 	ValidationRetryMax int    `json:"validation_retry_max"`
 	NeedInfoTimeout    string `json:"need_info_timeout"`
+	SignalTimeout      string `json:"signal_timeout,omitempty"` // Go duration; required iff any edge has Signal
 }
 
 // KnownHarnesses are the harness names a worker's registry must provide.
 // Kept here rather than imported from internal/harness so the config
 // package has no dependency on the harness layer.
 var KnownHarnesses = []string{"claude-code", "cursor", "codex", "mock"}
+
+// ReservedSignalName is the Temporal signal name reserved for human answers
+// to NEED_INFO parks (workflow.HumanAnswerSignal). Kept here rather than
+// imported from internal/workflow so the config package has no dependency
+// on the workflow layer.
+const ReservedSignalName = "human-answer"
 
 // schemaResourceID is the URL used to register and compile the embedded
 // layer-1 schema with the jsonschema compiler. It is never resolved from

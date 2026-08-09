@@ -103,6 +103,46 @@ func TestLoad_AlreadyAbsolutePathLeftAsIs(t *testing.T) {
 	}
 }
 
+// TestLoad_WaitAndSignalFields checks that a config using the wait, signal,
+// and signal_timeout fields passes both the layer-1 JSON Schema (which keeps
+// additionalProperties: false) and the layer-2 semantic rules.
+func TestLoad_WaitAndSignalFields(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"},
+			"tester": {"harness": "mock", "prompt_template": "c", "response_schema": "d"}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "tester", "signal": "pr-approved"},
+			{"from": "tester", "on": "BUG_DETECTED", "to": "coder", "loop": true, "wait": "2m"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m",
+			"signal_timeout": "1h"
+		}
+	}`)
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Edges[0].Signal; got != "pr-approved" {
+		t.Errorf("Edges[0].Signal = %q, want %q", got, "pr-approved")
+	}
+	if got := cfg.Edges[1].Wait; got != "2m" {
+		t.Errorf("Edges[1].Wait = %q, want %q", got, "2m")
+	}
+	if got := cfg.Budgets.SignalTimeout; got != "1h" {
+		t.Errorf("Budgets.SignalTimeout = %q, want %q", got, "1h")
+	}
+}
+
 // TestLoad_SchemaFailures checks that layer-1 (JSON Schema) violations
 // surface as errors from Load.
 func TestLoad_SchemaFailures(t *testing.T) {

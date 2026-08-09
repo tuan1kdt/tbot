@@ -55,6 +55,12 @@
           },
           "loop": {
             "type": "boolean"
+          },
+          "wait": {
+            "type": "string"
+          },
+          "signal": {
+            "type": "string"
           }
         }
       }
@@ -73,6 +79,9 @@
           "minimum": 1
         },
         "need_info_timeout": {
+          "type": "string"
+        },
+        "signal_timeout": {
           "type": "string"
         }
       }
