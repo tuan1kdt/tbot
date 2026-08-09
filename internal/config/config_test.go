@@ -138,7 +138,7 @@ func TestLoad_SchemaFailures(t *testing.T) {
 				],
 				"budgets": {"critic_loop_max": 1, "validation_retry_max": 1, "need_info_timeout": "1m"}
 			}`,
-			wantErr: "on",
+			wantErr: "value must be one of",
 		},
 		{
 			name: "wrong-typed field",

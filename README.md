@@ -77,25 +77,39 @@ Both `cmd/worker` and `cmd/starter` read `$TEMPORAL_ADDRESS` (default
 
 - `TBOT_MOCK_SCRIPT` (worker only): path to a mock harness script (see
   `examples/critic-loop.mock.json`). When set, the worker loads it and
-  registers the `mock` harness *in addition to* `claude-code`; a
-  set-but-unloadable path is a fatal startup error. When unset, the worker
-  still registers `claude-code`, which needs no configuration to register —
-  a missing `claude` binary on `PATH` only surfaces as an activity error the
-  first time a run actually invokes it.
+  registers the `mock` harness *in addition to* the default set below; a
+  set-but-unloadable path is a fatal startup error. When unset, only the
+  default set registers.
+
+  The worker always registers three harnesses unconditionally
+  (`internal/harness/defaultset`), independent of any runtime
+  configuration: `claude-code` and `cursor` (the two real, CLI-backed
+  adapters) plus `codex`, which is a registered stub — a config naming it
+  loads fine, but running it always returns "not implemented". None of the
+  three need configuration to register; a missing `claude` or `cursor-agent`
+  binary on `PATH` only surfaces as an activity error the first time a run
+  actually invokes it.
 - `TBOT_ARTIFACTS_DIR` (worker only): root directory for raw agent output.
   Defaults to `artifacts` (relative to the worker's working directory).
 
-### The `claude-code` harness runs fully unattended
+### The real harnesses run fully unattended
 
-The `claude-code` harness (`internal/harness/claudecode`) invokes the real
-`claude` CLI with `--dangerously-skip-permissions`, which disables every
-interactive tool-use approval prompt. This is required for headless
-orchestration under Temporal — there is no human at a keyboard to click
-"allow" for a workflow activity — but it means an invocation can read,
-write, and delete files and run arbitrary shell commands inside its
-worktree with no per-action confirmation. That is only acceptable because
-each agent invocation runs inside its own disposable per-agent git worktree
-(from Task 8), never a shared checkout or anything outside it.
+Both real harness adapters invoke their CLI with every interactive
+tool-use approval prompt disabled, because headless orchestration under
+Temporal has no human at a keyboard to click "allow" for a workflow
+activity:
+
+- `claude-code` (`internal/harness/claudecode`) invokes `claude` with
+  `--dangerously-skip-permissions`.
+- `cursor` (`internal/harness/cursor`) invokes `cursor-agent` with
+  `--trust --force` together — `--trust` trusts the workspace without
+  prompting, `--force` allows commands unless explicitly denied.
+
+Either way, it means an invocation can read, write, and delete files and
+run arbitrary shell commands inside its worktree with no per-action
+confirmation. That is only acceptable because each agent invocation runs
+inside its own disposable per-agent git worktree (from Task 8), never a
+shared checkout or anything outside it.
 
 ## Quickstart
 
@@ -302,14 +316,18 @@ Whichever way you triggered the kill, the aftermath is the same:
    workflow finishes: `temporal workflow describe` reports
    `WORKFLOW_EXECUTION_STATUS_COMPLETED` with result outcome `COMPLETED`,
    final agent `tester`, final status `TESTED`.
-3. `temporal workflow show -w <id>` shows the full event history has exactly
-   8 `ActivityTaskScheduled`, 8 `ActivityTaskStarted`, and 8
-   `ActivityTaskCompleted` events (2 activities per agent invocation —
-   `RunAgent` and `ValidateOutput` — across 4 invocations). Every earlier
-   activity (before the kill) has exactly one `ActivityTaskCompleted`; the
-   activity that was in flight when the worker died also completed exactly
-   once, resumed by the new worker rather than re-run from scratch. The four
-   `artifacts/<run-id>/*.raw.json` files exist with no duplicates.
+3. `temporal workflow show -w <id>` shows the full event history has
+   exactly one `ActivityTaskScheduled`, one `ActivityTaskStarted`, and one
+   `ActivityTaskCompleted` for every activity that ran — that invariant,
+   not any particular total, is the property crash-resume actually
+   guarantees. (The total scales with however many activities run per
+   agent invocation, which drifts as activities are added; today that's
+   three — `RunAgent`, `ValidateOutput`, `PublishArtifact` — so 12 of each
+   across the 4 invocations in this example run. Don't hardcode a count
+   when checking your own run.) The activity that was in flight when the
+   worker died also completed exactly once, resumed by the new worker
+   rather than re-run from scratch. The four `artifacts/<run-id>/*.raw.json`
+   files exist with no duplicates.
 
 In the actual run performed for this task, the interrupted activity was
 scheduled at `10:57:51Z`, the worker was killed moments later, and the

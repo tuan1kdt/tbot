@@ -640,6 +640,84 @@ func TestRun_WorktreePreparedOncePerAgentTurn(t *testing.T) {
 	}
 }
 
+// TestRun_LoopBackBaseRefFollowsMostRecentlyPrepared documents current
+// accepted behavior for runner.lastBranch, not an ideal one (see the
+// "Caveat" paragraph in docs/architecture.md's worktree section):
+// lastBranch is a single value overwritten by every PrepareWorktree call,
+// so a given agent's BaseRef is whichever agent was prepared *most
+// recently*, not necessarily that agent's predecessor in the config's edge
+// graph. For the shipped two-agent coder<->tester critic loop exercised
+// here the two notions happen to coincide at every step (tester is both
+// "most recently prepared" and coder's graph predecessor on the loop-back
+// edge), so this test can't by itself distinguish "correct chaining" from
+// "recency tracking" — that's exactly the point: it pins down today's
+// value so a future change to the chaining logic cannot silently alter it,
+// without asserting that the logic is graph-aware (it isn't).
+func TestRun_LoopBackBaseRefFollowsMostRecentlyPrepared(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var prepCalls []activities.PrepareWorktreeInput
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(fakePrepareWorktree(&mu, &prepCalls))
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &[]activities.CleanupWorktreesInput{}, nil))
+
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &[]activities.RunAgentInput{}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "first pass"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "fix it"}},
+		rawPath("coder", 1):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "fixed"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Four agent turns: coder, tester, coder (loop-back), tester again.
+	if len(prepCalls) != 4 {
+		t.Fatalf("PrepareWorktree call count = %d, want 4 (one per agent turn)", len(prepCalls))
+	}
+	shortID := prepCalls[0].ShortRunID
+	coderBranch := fmt.Sprintf("tbot/%s/coder", shortID)
+	testerBranch := fmt.Sprintf("tbot/%s/tester", shortID)
+
+	if prepCalls[0].Agent != "coder" || prepCalls[0].BaseRef != "" {
+		t.Fatalf("prepCalls[0] = %+v, want Agent=coder BaseRef=\"\" (chain starts empty)", prepCalls[0])
+	}
+	if prepCalls[1].Agent != "tester" || prepCalls[1].BaseRef != coderBranch {
+		t.Fatalf("prepCalls[1] = %+v, want Agent=tester BaseRef=%q", prepCalls[1], coderBranch)
+	}
+	// The loop-back: coder's second turn. Its BaseRef is testerBranch here
+	// because tester is both the most-recently-prepared agent AND coder's
+	// graph predecessor on this edge — this test cannot tell those two
+	// apart, only confirm the current, recency-based value.
+	if prepCalls[2].Agent != "coder" || prepCalls[2].BaseRef != testerBranch {
+		t.Fatalf("prepCalls[2] = %+v, want Agent=coder BaseRef=%q (most recently prepared agent's branch)", prepCalls[2], testerBranch)
+	}
+	if prepCalls[3].Agent != "tester" || prepCalls[3].BaseRef != coderBranch {
+		t.Fatalf("prepCalls[3] = %+v, want Agent=tester BaseRef=%q", prepCalls[3], coderBranch)
+	}
+}
+
 func TestRun_EmptyRepoPath_NoWorktreeActivities(t *testing.T) {
 	env := newTestEnv(t)
 

@@ -211,6 +211,22 @@ agent — a tester, say — sees the upstream agent's commits by starting its
 own branch from them. The very first agent in a run has an empty `BaseRef`,
 meaning its worktree starts from the repository's current `HEAD`.
 
+**Caveat: `lastBranch` tracks recency, not graph structure.** `lastBranch`
+is a single value on `runner`, overwritten by every `PrepareWorktree` call.
+So a given agent's `BaseRef` is whichever agent was prepared *most
+recently*, not necessarily that agent's predecessor in the config's edge
+graph. For a strictly linear sequence of agents (including the shipped
+two-agent coder→tester critic loop, where the loop-back always re-enters at
+the agent that was just prepared) the two coincide at every step and
+nothing is observably wrong. They can diverge once a run has three or more
+agents, or a loop-back that skips an agent: the skipped agent's branch is
+what a naive reading of "predecessor" would expect, but `lastBranch` instead
+carries whatever the *last-prepared* agent was, which can be a different
+node entirely. This is the design as shipped, not a bug to fix — see
+`internal/workflow/run_test.go`'s
+`TestRun_LoopBackBaseRefFollowsMostRecentlyPrepared`, which pins down the
+current behavior for a tester→coder loop-back.
+
 **Idempotent reuse with refresh-on-reuse**: `Prepare` is idempotent on
 *identity* — a second call for the same `(run, agent)` reuses the same
 worktree path and branch rather than recreating them, which matters both

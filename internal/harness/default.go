@@ -7,8 +7,8 @@ import "fmt"
 // worker's startup log.
 //
 // It exists so the worker's startup code and a test asserting registry
-// coverage of config.KnownHarnesses (see the harness_test package's
-// TestDefault_CoversKnownHarnesses) build the registry the same way, from
+// coverage of config.KnownHarnesses (see internal/harness/defaultset's
+// TestNew_CoversKnownHarnesses) build the registry the same way, from
 // the same call, rather than the test hand-assembling a second copy of the
 // registration list that could silently drift from the real one. Default
 // takes already-constructed Harness values rather than importing the

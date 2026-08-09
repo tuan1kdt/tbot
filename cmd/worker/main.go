@@ -15,6 +15,7 @@ import (
 	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/harness/defaultset"
 	"github.com/tuanla/tbot/internal/harness/mock"
+	"github.com/tuanla/tbot/internal/temporalclient"
 	"github.com/tuanla/tbot/internal/workflow"
 )
 
@@ -52,7 +53,7 @@ func run() error {
 	artifactsDir := activities.DefaultArtifactsDir()
 	acts := activities.New(reg, artifactsDir)
 
-	addr := temporalAddress()
+	addr := temporalclient.Address()
 	c, err := client.Dial(client.Options{HostPort: addr})
 	if err != nil {
 		return fmt.Errorf("dial temporal at %s: %w", addr, err)
@@ -74,12 +75,4 @@ func run() error {
 		return fmt.Errorf("worker run: %w", err)
 	}
 	return nil
-}
-
-// temporalAddress returns $TEMPORAL_ADDRESS, or "localhost:7233" when unset.
-func temporalAddress() string {
-	if addr := os.Getenv("TEMPORAL_ADDRESS"); addr != "" {
-		return addr
-	}
-	return "localhost:7233"
 }
