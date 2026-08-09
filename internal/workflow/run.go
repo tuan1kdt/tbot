@@ -240,6 +240,23 @@ func (r *runner) loop() (RunResult, error) {
 			waitDuration = parsedWait
 		}
 
+		if edge.To == "human" {
+			// Keep legacy behavior: human edges do not consume critic loop
+			// budget, even if loop:true is set on the edge.
+			if waitDuration > 0 {
+				if err := workflow.Sleep(r.ctx, waitDuration); err != nil {
+					return RunResult{}, fmt.Errorf("workflow: wait on edge from %q on %q: %w", edge.From, edge.On, err)
+				}
+			}
+			humanResult, nextAgent, nextParams, escalated := r.pauseForHuman(agent, envelope.Status)
+			if escalated {
+				return humanResult, nil
+			}
+			agent = nextAgent
+			params = nextParams
+			continue
+		}
+
 		if edge.Loop {
 			if r.loopsTaken >= r.in.Config.Budgets.CriticLoopMax {
 				return RunResult{
@@ -257,16 +274,6 @@ func (r *runner) loop() (RunResult, error) {
 			if err := workflow.Sleep(r.ctx, waitDuration); err != nil {
 				return RunResult{}, fmt.Errorf("workflow: wait on edge from %q on %q: %w", edge.From, edge.On, err)
 			}
-		}
-
-		if edge.To == "human" {
-			humanResult, nextAgent, nextParams, escalated := r.pauseForHuman(agent, envelope.Status)
-			if escalated {
-				return humanResult, nil
-			}
-			agent = nextAgent
-			params = nextParams
-			continue
 		}
 
 		agent = edge.To
