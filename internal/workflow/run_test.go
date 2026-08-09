@@ -2,6 +2,7 @@ package workflow_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -83,6 +84,18 @@ func newTestEnv(t *testing.T) *testsuite.TestWorkflowEnvironment {
 			return activities.ValidateOutputResult{}, nil
 		},
 		activity.RegisterOptions{Name: activities.ValidateOutputActivity},
+	)
+	env.RegisterActivityWithOptions(
+		func(context.Context, activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+			return activities.PrepareWorktreeOutput{}, nil
+		},
+		activity.RegisterOptions{Name: activities.PrepareWorktreeActivity},
+	)
+	env.RegisterActivityWithOptions(
+		func(context.Context, activities.CleanupWorktreesInput) error {
+			return nil
+		},
+		activity.RegisterOptions{Name: activities.CleanupWorktreesActivity},
 	)
 	return env
 }
@@ -470,5 +483,235 @@ func TestRun_ExactBeatsWildcard(t *testing.T) {
 	// wildcard edge's To ("coder").
 	if calls[2].AgentName != "tester" || calls[2].Params.HumanAnswer != "clarified" {
 		t.Fatalf("resumed call = %+v, want AgentName=tester Params.HumanAnswer=%q", calls[2], "clarified")
+	}
+}
+
+// fakePrepareWorktree returns a PrepareWorktree mock that records every
+// input it sees (guarded by mu) and hands back a deterministic
+// Path/Branch pair derived from the input, so a test can assert
+// RunAgentInput.Workdir against it without depending on real git.
+func fakePrepareWorktree(mu *sync.Mutex, calls *[]activities.PrepareWorktreeInput) func(context.Context, activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+	return func(_ context.Context, in activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+		mu.Lock()
+		*calls = append(*calls, in)
+		mu.Unlock()
+		return activities.PrepareWorktreeOutput{
+			Path:   fmt.Sprintf("%s/.tbot/worktrees/%s/%s", in.RepoPath, in.ShortRunID, in.Agent),
+			Branch: fmt.Sprintf("tbot/%s/%s", in.ShortRunID, in.Agent),
+		}, nil
+	}
+}
+
+// fakeCleanupWorktrees returns a CleanupWorktrees mock that records every
+// input it sees (guarded by mu) and returns err.
+func fakeCleanupWorktrees(mu *sync.Mutex, calls *[]activities.CleanupWorktreesInput, err error) func(context.Context, activities.CleanupWorktreesInput) error {
+	return func(_ context.Context, in activities.CleanupWorktreesInput) error {
+		mu.Lock()
+		*calls = append(*calls, in)
+		mu.Unlock()
+		return err
+	}
+}
+
+func TestRun_WorktreeWiring(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var prepCalls []activities.PrepareWorktreeInput
+	var cleanupCalls []activities.CleanupWorktreesInput
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(fakePrepareWorktree(&mu, &prepCalls))
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &cleanupCalls, nil))
+
+	var runCalls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &runCalls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(prepCalls) != 2 {
+		t.Fatalf("PrepareWorktree call count = %d, want 2 (once per agent turn)", len(prepCalls))
+	}
+	shortID := prepCalls[0].ShortRunID
+	if shortID == "" || len(shortID) > 8 {
+		t.Fatalf("ShortRunID = %q, want non-empty and at most 8 chars", shortID)
+	}
+	if prepCalls[0].RepoPath != "/repo" || prepCalls[0].Agent != "coder" || prepCalls[0].BaseRef != "" {
+		t.Fatalf("prepCalls[0] = %+v, want RepoPath=/repo Agent=coder BaseRef=\"\" (chain starts empty)", prepCalls[0])
+	}
+	wantCoderBranch := fmt.Sprintf("tbot/%s/coder", shortID)
+	if prepCalls[1].Agent != "tester" || prepCalls[1].BaseRef != wantCoderBranch {
+		t.Fatalf("prepCalls[1] = %+v, want Agent=tester BaseRef=%q (chained from coder's branch)", prepCalls[1], wantCoderBranch)
+	}
+
+	if len(runCalls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2", len(runCalls))
+	}
+	wantCoderWorkdir := fmt.Sprintf("/repo/.tbot/worktrees/%s/coder", shortID)
+	if runCalls[0].Workdir != wantCoderWorkdir {
+		t.Fatalf("coder Workdir = %q, want %q (the returned worktree path)", runCalls[0].Workdir, wantCoderWorkdir)
+	}
+	wantTesterWorkdir := fmt.Sprintf("/repo/.tbot/worktrees/%s/tester", shortID)
+	if runCalls[1].Workdir != wantTesterWorkdir {
+		t.Fatalf("tester Workdir = %q, want %q (the returned worktree path)", runCalls[1].Workdir, wantTesterWorkdir)
+	}
+
+	if len(cleanupCalls) != 1 {
+		t.Fatalf("CleanupWorktrees call count = %d, want 1 (at the terminal outcome)", len(cleanupCalls))
+	}
+	if cleanupCalls[0].RepoPath != "/repo" || cleanupCalls[0].ShortRunID != shortID {
+		t.Fatalf("cleanupCalls[0] = %+v, want RepoPath=/repo ShortRunID=%s", cleanupCalls[0], shortID)
+	}
+}
+
+func TestRun_WorktreePreparedOncePerAgentTurn(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var prepCalls []activities.PrepareWorktreeInput
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(fakePrepareWorktree(&mu, &prepCalls))
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &[]activities.CleanupWorktreesInput{}, nil))
+
+	var runCalls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &runCalls))
+	// The first RunAgent call fails validation, forcing a validation retry
+	// within the same agent turn.
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: false, Errors: []string{"missing field status"}},
+		rawPath("coder", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(runCalls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2 (one validation retry)", len(runCalls))
+	}
+	if len(prepCalls) != 1 {
+		t.Fatalf("PrepareWorktree call count = %d, want 1 (not repeated across a validation retry)", len(prepCalls))
+	}
+	if runCalls[0].Workdir != runCalls[1].Workdir {
+		t.Fatalf("Workdir changed across a validation retry: %q vs %q", runCalls[0].Workdir, runCalls[1].Workdir)
+	}
+}
+
+func TestRun_EmptyRepoPath_NoWorktreeActivities(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(
+		func(context.Context, activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+			t.Error("PrepareWorktree scheduled despite empty RepoPath")
+			return activities.PrepareWorktreeOutput{}, nil
+		},
+	)
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(
+		func(context.Context, activities.CleanupWorktreesInput) error {
+			t.Error("CleanupWorktrees scheduled despite empty RepoPath")
+			return nil
+		},
+	)
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			if in.Workdir != "" {
+				t.Errorf("Workdir = %q, want empty (RepoPath disables worktrees)", in.Workdir)
+			}
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		},
+	)
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(context.Context, activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}}, nil
+		},
+	)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+}
+
+func TestRun_WorktreeCleanupFailureKeepsOutcome(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var cleanupCalls []activities.CleanupWorktreesInput
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(fakePrepareWorktree(&mu, &[]activities.PrepareWorktreeInput{}))
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &cleanupCalls, errors.New("boom: worktree busy")))
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		},
+	)
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(
+		func(context.Context, activities.ValidateOutputInput) (activities.ValidateOutputResult, error) {
+			return activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}}, nil
+		},
+	)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED despite CleanupWorktrees failing", result.Outcome)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cleanupCalls) == 0 {
+		t.Fatal("CleanupWorktrees was never called")
 	}
 }

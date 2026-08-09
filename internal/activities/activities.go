@@ -1,6 +1,7 @@
 // Package activities implements the Temporal activities tbot's workflow
-// runs on: RunAgent invokes an agent's harness, and ValidateOutput checks
-// its response against the agent's role JSON Schema. The workflow itself
+// runs on: RunAgent invokes an agent's harness, ValidateOutput checks its
+// response against the agent's role JSON Schema, and PrepareWorktree /
+// CleanupWorktrees manage each agent's git worktree. The workflow itself
 // does no I/O — every side effect lives here.
 package activities
 

@@ -49,7 +49,10 @@ type RunInput struct {
 	Config config.Config
 	Task   string
 	// RepoPath is the git repository the agents work in. Empty disables
-	// worktrees; a later task consumes it. It is also the activity Workdir.
+	// worktrees entirely: no PrepareWorktree/CleanupWorktrees activity is
+	// ever scheduled, and RunAgentInput.Workdir stays "". Non-empty, each
+	// agent gets its own git worktree (see internal/worktree) and
+	// RunAgentInput.Workdir becomes that worktree's path.
 	RepoPath string
 }
 
@@ -97,11 +100,14 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 	// 4. Register the human-answer signal channel.
 	humanAnswerCh := workflow.GetSignalChannel(ctx, HumanAnswerSignal)
 
+	runID := workflow.GetInfo(ctx).WorkflowExecution.RunID
+
 	r := &runner{
-		ctx:   ctx,
-		in:    in,
-		state: state,
-		runID: workflow.GetInfo(ctx).WorkflowExecution.RunID,
+		ctx:        ctx,
+		in:         in,
+		state:      state,
+		runID:      runID,
+		shortRunID: shortRunID(runID),
 
 		needInfoTimeout: needInfoTimeout,
 		humanAnswerCh:   humanAnswerCh,
@@ -115,10 +121,26 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 			StartToCloseTimeout: time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 		}),
+		worktreeCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: 5 * time.Minute,
+			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
+		}),
 	}
 
 	// 5. Loop the state machine until an outcome is reached.
 	result := r.loop()
+
+	// 6. Every terminal outcome cleans up this run's worktrees, when
+	// worktrees are in play at all (in.RepoPath != ""). r.loop only ever
+	// returns once one of COMPLETED/FAILED/BUDGET_EXHAUSTED/ESCALATED has
+	// been decided, so this single call site covers all four. A cleanup
+	// failure must not change the run's outcome: it's logged and swallowed.
+	if in.RepoPath != "" {
+		cleanupIn := activities.CleanupWorktreesInput{RepoPath: in.RepoPath, ShortRunID: r.shortRunID}
+		if err := workflow.ExecuteActivity(r.worktreeCtx, activities.CleanupWorktreesActivity, cleanupIn).Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Error("cleanup worktrees failed", "runID", runID, "error", err)
+		}
+	}
 
 	state.Phase = phaseDone
 	state.Outcome = result.Outcome
@@ -126,21 +148,41 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 	return result, nil
 }
 
+// shortRunID returns the first 8 characters of a Temporal workflow run ID,
+// or the whole ID when it is shorter. It is computed once, here, in the
+// workflow — never inside an activity — and threaded through activity
+// inputs as plain data.
+func shortRunID(runID string) string {
+	if len(runID) <= 8 {
+		return runID
+	}
+	return runID[:8]
+}
+
 // runner holds the values Run's state-machine loop and its helpers share.
 // It exists purely to keep Run itself short; nothing here is exported.
 type runner struct {
-	ctx   workflow.Context
-	in    RunInput
-	state *State
-	runID string
+	ctx        workflow.Context
+	in         RunInput
+	state      *State
+	runID      string
+	shortRunID string
 
 	needInfoTimeout time.Duration
 	humanAnswerCh   workflow.ReceiveChannel
 
 	runAgentCtx workflow.Context
 	validateCtx workflow.Context
+	worktreeCtx workflow.Context
 
 	loopsTaken int // global count of loop-edge traversals for the whole run
+
+	// lastBranch is the branch of the most recently prepared agent's
+	// worktree, empty until the first agent is prepared. Each agent's
+	// worktree branch is based on it, so a downstream agent (e.g. a
+	// tester) sees an upstream agent's (e.g. a coder's) commits. Only
+	// meaningful when in.RepoPath != "".
+	lastBranch string
 }
 
 // loop runs the state machine from in.Config.Start until an outcome is
@@ -217,6 +259,29 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 	agentCfg := r.in.Config.Agents[agent]
 	attempt := 0
 
+	// Prepare the agent's worktree once per agent turn, before the
+	// validation-retry loop below — retries reuse the same worktree. A
+	// disabled RepoPath keeps today's behavior exactly: Workdir stays "".
+	workdir := r.in.RepoPath
+	if r.in.RepoPath != "" {
+		prepIn := activities.PrepareWorktreeInput{
+			RepoPath:   r.in.RepoPath,
+			ShortRunID: r.shortRunID,
+			Agent:      agent,
+			BaseRef:    r.lastBranch,
+		}
+		var prep activities.PrepareWorktreeOutput
+		if err := workflow.ExecuteActivity(r.worktreeCtx, activities.PrepareWorktreeActivity, prepIn).Get(r.ctx, &prep); err != nil {
+			return config.Envelope{}, RunResult{
+				Outcome:    OutcomeFailed,
+				FinalAgent: agent,
+				Message:    fmt.Sprintf("agent %q: PrepareWorktree activity failed: %v", agent, err),
+			}, false
+		}
+		workdir = prep.Path
+		r.lastBranch = prep.Branch
+	}
+
 	for {
 		as := r.state.Agents[agent]
 		inv := as.Invocations // 0-based
@@ -230,7 +295,7 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 			Invocation:     inv,
 			Harness:        agentCfg.Harness,
 			PromptTemplate: agentCfg.PromptTemplate,
-			Workdir:        r.in.RepoPath,
+			Workdir:        workdir,
 			Params:         params,
 		}
 		if err := workflow.ExecuteActivity(r.runAgentCtx, activities.RunAgentActivity, runIn).Get(r.ctx, &out); err != nil {
