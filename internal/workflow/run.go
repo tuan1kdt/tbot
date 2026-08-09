@@ -132,7 +132,10 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 	}
 
 	// 5. Loop the state machine until an outcome is reached.
-	result := r.loop()
+	result, err := r.loop()
+	if err != nil {
+		return RunResult{}, err
+	}
 
 	// 6. Every terminal outcome cleans up this run's worktrees, when
 	// worktrees are in play at all (in.RepoPath != ""). r.loop only ever
@@ -191,15 +194,16 @@ type runner struct {
 }
 
 // loop runs the state machine from in.Config.Start until an outcome is
-// reached, and returns the resulting RunResult.
-func (r *runner) loop() RunResult {
+// reached, and returns the resulting RunResult. If workflow-internal edge
+// parameters cannot be parsed, it returns a workflow error.
+func (r *runner) loop() (RunResult, error) {
 	agent := r.in.Config.Start
 	params := activities.PromptParams{Task: r.in.Task}
 
 	for {
 		envelope, failResult, ok := r.runAgentWithRetries(agent, params)
 		if !ok {
-			return failResult
+			return failResult, nil
 		}
 
 		edge, found := resolveEdge(r.in.Config, agent, envelope.Status)
@@ -215,17 +219,25 @@ func (r *runner) loop() RunResult {
 				FinalStatus: envelope.Status,
 				Message:     envelope.Message,
 				Artifacts:   envelope.Artifacts,
-			}
+			}, nil
 		}
 
-		if edge.To == "human" {
-			humanResult, nextAgent, nextParams, escalated := r.pauseForHuman(agent, envelope.Status)
-			if escalated {
-				return humanResult
+		if edge.Signal != "" {
+			return RunResult{
+				Outcome:     OutcomeFailed,
+				FinalAgent:  agent,
+				FinalStatus: envelope.Status,
+				Message:     "signal edges are not implemented yet",
+			}, nil
+		}
+
+		var waitDuration time.Duration
+		if edge.Wait != "" {
+			parsedWait, parseErr := time.ParseDuration(edge.Wait)
+			if parseErr != nil {
+				return RunResult{}, fmt.Errorf("workflow: parse edge wait %q on edge from %q on %q: %w", edge.Wait, edge.From, edge.On, parseErr)
 			}
-			agent = nextAgent
-			params = nextParams
-			continue
+			waitDuration = parsedWait
 		}
 
 		if edge.Loop {
@@ -234,11 +246,27 @@ func (r *runner) loop() RunResult {
 					Outcome:     OutcomeBudgetExhausted,
 					FinalAgent:  agent,
 					FinalStatus: envelope.Status,
-				}
+				}, nil
 			}
 			r.loopsTaken++
 			r.state.Loops[edge.From+"->"+edge.To]++
 			r.state.BudgetRemaining = r.in.Config.Budgets.CriticLoopMax - r.loopsTaken
+		}
+
+		if waitDuration > 0 {
+			if err := workflow.Sleep(r.ctx, waitDuration); err != nil {
+				return RunResult{}, fmt.Errorf("workflow: wait on edge from %q on %q: %w", edge.From, edge.On, err)
+			}
+		}
+
+		if edge.To == "human" {
+			humanResult, nextAgent, nextParams, escalated := r.pauseForHuman(agent, envelope.Status)
+			if escalated {
+				return humanResult, nil
+			}
+			agent = nextAgent
+			params = nextParams
+			continue
 		}
 
 		agent = edge.To

@@ -189,6 +189,90 @@ func TestRun_HappyPath(t *testing.T) {
 	}
 }
 
+func TestRun_WaitEdgeDelaysThenProceeds(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester", Wait: "2m"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.RegisterDelayedCallback(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(calls) != 1 {
+			t.Errorf("RunAgent call count at +1m = %d, want 1 (downstream agent must wait)", len(calls))
+		}
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusTested {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester FinalStatus=TESTED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2 (coder then tester)", len(calls))
+	}
+}
+
+func TestRun_SignalEdgePlaceholderFails(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester", Signal: "pr-approved"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m", SignalTimeout: "10m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeFailed || result.FinalAgent != "coder" || result.FinalStatus != config.StatusCompleted {
+		t.Fatalf("result = %+v, want Outcome=FAILED FinalAgent=coder FinalStatus=COMPLETED", result)
+	}
+	if result.Message != "signal edges are not implemented yet" {
+		t.Fatalf("result.Message = %q, want %q", result.Message, "signal edges are not implemented yet")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 {
+		t.Fatalf("RunAgent call count = %d, want 1 (must fail before invoking downstream agent)", len(calls))
+	}
+}
+
 func TestRun_CriticLoopBudgetExhausted(t *testing.T) {
 	env := newTestEnv(t)
 
