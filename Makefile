@@ -1,5 +1,6 @@
 WORKFLOW_ID ?=
 ANSWER ?=
+NAME ?=
 MOCK_SCRIPT ?= examples/critic-loop.mock.json
 
 .PHONY: dev-server worker worker-mock run-example signal test clean-worktrees
@@ -18,7 +19,7 @@ run-example:
 	go run ./cmd/starter -config examples/critic-loop.json -task "Implement a FizzBuzz CLI and make the tests pass"
 
 signal:
-	go run ./cmd/signal -w $(WORKFLOW_ID) -answer "$(ANSWER)"
+	go run ./cmd/signal -w $(WORKFLOW_ID) $(if $(NAME),-name "$(NAME)",) -answer "$(ANSWER)"
 
 test:
 	go test ./...
