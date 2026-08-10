@@ -705,7 +705,7 @@ func TestRunDetail_ClosedIncludesGraph(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
-	if resp.GraphError != "" || string(resp.Graph) == "null" {
+	if resp.GraphError != "" || len(resp.Graph) == 0 || string(resp.Graph) == "null" {
 		t.Errorf("closed run: graph=%s graphError=%q, want a graph and no error", resp.Graph, resp.GraphError)
 	}
 }

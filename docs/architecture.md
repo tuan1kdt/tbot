@@ -262,9 +262,9 @@ JSON API every 2 s:
   `GetState` query (**running workflows only** — closed runs skip the query,
   which would force a history replay, and return the `RunResult` instead),
   and a listing of `<ArtifactsDir>/<run-id>/` (keyed by Temporal **run ID**,
-  not workflow ID)
-  , and a `graph` field — the config topology (agents, edges, the implicit
-  `human` node) digested from the run's first history event
+  not workflow ID), and a `graph` field — the config topology (agents,
+  edges, the implicit `human` node) digested from the run's first history
+  event
   (`WorkflowExecutionStarted.Input` decodes to `RunInput.Config`), available
   for running **and** closed runs. The detail page draws it as inline SVG
   with live state overlaid (current agent, per-agent status tint, loop
