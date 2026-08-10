@@ -29,6 +29,17 @@ type PromptParams struct {
 	ValidationError string
 	HumanAnswer     string
 	SignalPayload   string
+
+	// Branches carries one entry per branch of the fan-out that led to this
+	// agent, in the CONFIG-DECLARED order of that edge's fanout list — never
+	// completion order. Empty on every non-join turn, and on every turn of
+	// every config that uses no fan-out.
+	//
+	// The same content is also folded into Feedback, deliberately: a template
+	// written before this field existed still receives it, and a follow-up
+	// turn (which skips the template entirely — see followupMessage) still
+	// carries the branches into the resumed session.
+	Branches []BranchResult
 }
 
 // RunAgentInput is the input to the RunAgent activity.

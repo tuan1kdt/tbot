@@ -73,6 +73,14 @@ type RunResult struct {
 	// real $0.
 	CostUSD   float64
 	CostKnown bool
+
+	// Branches mirrors State.Branches for the run's most recent fan-out, so a
+	// closed run's per-branch outcomes survive: the UI reads State only for
+	// running workflows and RunResult only for closed ones. Empty for runs
+	// that traversed no fan-out edge. Artifacts here are the branches' own;
+	// Artifacts above keeps meaning exactly what it always has — the terminal
+	// envelope's — and is never a merge of the two.
+	Branches []activities.BranchResult
 }
 
 // Run interprets in.Config as a state machine: it invokes agents through
@@ -163,6 +171,7 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 	// cannot drift out of sync with a newly added return.
 	result.CostUSD = state.CostUSD
 	result.CostKnown = state.CostKnown
+	result.Branches = state.Branches
 
 	// 6. Every terminal outcome cleans up this run's worktrees, when
 	// worktrees are in play at all (in.RepoPath != ""). r.loop only ever
@@ -227,6 +236,12 @@ type runner struct {
 	// worktree branch is based on it, so a downstream agent (e.g. a
 	// tester) sees an upstream agent's (e.g. a coder's) commits. Only
 	// meaningful when in.RepoPath != "".
+	//
+	// A fan-out is the one place this is graph-correct rather than merely
+	// recency-based: runFanout captures its value once as the common fork
+	// base and does NOT advance it, so every branch and the join all fork
+	// from the same point and the branches are chaining dead-ends. Recency
+	// chaining resumes from the join's branch afterwards.
 	lastBranch string
 }
 
@@ -288,6 +303,33 @@ func (r *runner) loop() (RunResult, error) {
 				return RunResult{}, fmt.Errorf("workflow: parse edge wait %q on edge from %q on %q: %w", edge.Wait, edge.From, edge.On, parseErr)
 			}
 			waitDuration = parsedWait
+		}
+
+		// A fan-out edge forks into edge.Fanout, waits for every branch, and
+		// then continues to edge.To as the join. Config validation guarantees
+		// such an edge sets neither signal nor loop and does not target
+		// "human", so this block cannot interact with the three that follow
+		// it; `wait` IS legal and sleeps once here, before the fork, rather
+		// than once per branch. An edge without Fanout creates zero
+		// coroutines and takes exactly the path it took before this existed.
+		if len(edge.Fanout) > 0 {
+			if waitDuration > 0 {
+				if err := workflow.Sleep(r.ctx, waitDuration); err != nil {
+					return RunResult{}, fmt.Errorf("workflow: wait on edge from %q on %q: %w", edge.From, edge.On, err)
+				}
+			}
+			joinParams, fanoutFail, ok := r.runFanout(edge, envelope)
+			if !ok {
+				return fanoutFail, nil
+			}
+			// Nothing special happens after the join: the next iteration runs
+			// it through the unmodified runAgentWithRetries and the
+			// unmodified resolveEdge, so terminality, the cost gate, wait,
+			// loop, human and signal edges all apply to it as to any agent.
+			agent = edge.To
+			params = joinParams
+			r.state.CurrentAgent = agent
+			continue
 		}
 
 		if edge.To == "human" {

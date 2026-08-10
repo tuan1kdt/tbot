@@ -1,5 +1,10 @@
 package workflow
 
+import (
+	"github.com/tuanla/tbot/internal/activities"
+	"github.com/tuanla/tbot/internal/config"
+)
+
 // AgentState is the per-agent bookkeeping exposed by the GetState query.
 type AgentState struct {
 	LastStatus        string // the status of the last successfully validated envelope
@@ -36,11 +41,30 @@ type State struct {
 	// runs recorded before these fields existed.
 	CostUSD   float64
 	CostKnown bool
+
+	// ActiveAgents lists the branch agents of a fan-out running concurrently
+	// right now, in the edge's declared order. Empty except while a fan-out's
+	// branches are in flight — which is always, for a config that uses none.
+	// CurrentAgent deliberately stays at the fan-out's SOURCE for the whole
+	// parallel phase: picking one branch out of N would be an arbitrary
+	// answer where this field is the honest one, and a consumer that predates
+	// fan-out never sees an idle-looking run.
+	ActiveAgents []string
+
+	// Branches records the most recently completed fan-out's per-branch
+	// outcomes, in declared order — including the siblings of a branch that
+	// failed, so a failed fan-out is not a black hole. A later fan-out
+	// replaces it wholesale rather than accumulating, which bounds this query
+	// payload. Empty until one completes.
+	Branches []activities.BranchResult
 }
 
-// snapshot returns a copy of s safe to hand to a query caller. Both maps
-// are copied so a query racing a workflow mutation can never observe, or
-// hand out, maps aliased with the live State.
+// snapshot returns a copy of s safe to hand to a query caller. Both maps and
+// both slices are copied — cp := *s aliases backing arrays — so a query racing
+// a workflow mutation can never observe, or hand out, state aliased with the
+// live State. Branches is written entry by entry while the parent folds branch
+// results after a barrier, so a shallow copy could expose a half-written
+// round.
 func (s *State) snapshot() State {
 	cp := *s
 
@@ -52,6 +76,13 @@ func (s *State) snapshot() State {
 	cp.Loops = make(map[string]int, len(s.Loops))
 	for edge, n := range s.Loops {
 		cp.Loops[edge] = n
+	}
+
+	cp.ActiveAgents = append([]string(nil), s.ActiveAgents...)
+
+	cp.Branches = append([]activities.BranchResult(nil), s.Branches...)
+	for i := range cp.Branches {
+		cp.Branches[i].Artifacts = append([]config.ArtifactRef(nil), cp.Branches[i].Artifacts...)
 	}
 
 	return cp
