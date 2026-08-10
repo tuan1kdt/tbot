@@ -306,6 +306,12 @@ func TestRunAgent_FollowupPriority(t *testing.T) {
 			},
 			wantSubstr: []string{"null pointer in parser", "approved by CI", "JSON envelope"},
 		},
+		{
+			name:       "all empty falls back to a self-contained continue",
+			params:     activities.PromptParams{Task: "t"},
+			wantSubstr: []string{"Continue the task and finish with the same JSON envelope format as before."},
+			wantAbsent: []string{"Address it"},
+		},
 	}
 
 	for _, tt := range tests {

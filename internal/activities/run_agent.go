@@ -153,6 +153,11 @@ func followupMessage(p PromptParams) string {
 	if p.SignalPayload != "" {
 		fmt.Fprintf(&b, "An external signal arrived with this payload:\n\n%s\n\n", p.SignalPayload)
 	}
+	if b.Len() == 0 {
+		// All params empty — reachable via an edge whose envelope carried an
+		// empty message. "Address it" would have no antecedent.
+		return "Continue the task and finish with the same JSON envelope format as before."
+	}
 	b.WriteString("Address it and finish with the same JSON envelope format as before.")
 	return b.String()
 }

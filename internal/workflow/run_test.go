@@ -1149,6 +1149,69 @@ func TestRun_SessionThreadsThroughCriticLoop(t *testing.T) {
 	}
 }
 
+// TestRun_SessionlessHarnessKeepsSessionIDEmpty pins the backward-compat
+// promise for harnesses that never report a session: when RunAgent returns
+// an empty SessionID, every subsequent turn — including critic-loop
+// re-invocations of the same agent — must carry an empty SessionID (fresh
+// prompt render each time, never a bogus resume).
+func TestRun_SessionlessHarnessKeepsSessionIDEmpty(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	// Unlike recordingRunAgent, this mock models a session-less harness:
+	// SessionID in the output is always empty.
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+			mu.Lock()
+			calls = append(calls, in)
+			mu.Unlock()
+			return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		})
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1 done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "null pointer"}},
+		rawPath("coder", 1):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v2 done"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("result = %+v, want COMPLETED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Call order: coder-0, tester-0, coder-1, tester-1.
+	if len(calls) != 4 {
+		t.Fatalf("RunAgent call count = %d, want 4", len(calls))
+	}
+	for i := range calls {
+		if got := sessionAt(t, calls, i); got != "" {
+			t.Errorf("call %d (%s) SessionID = %q, want empty (session-less harness)", i, calls[i].AgentName, got)
+		}
+	}
+
+	state := mustGetState(t, env)
+	if got := state.Agents["coder"].SessionID; got != "" {
+		t.Errorf("state.Agents[coder].SessionID = %q, want empty", got)
+	}
+}
+
 // TestRun_NeedInfoResumeReusesSession asserts the human's answer is
 // delivered into the session of the agent that asked.
 func TestRun_NeedInfoResumeReusesSession(t *testing.T) {
