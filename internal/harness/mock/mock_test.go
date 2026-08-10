@@ -10,14 +10,19 @@ import (
 	"time"
 
 	"github.com/tuanla/tbot/internal/config"
+	"github.com/tuanla/tbot/internal/extract"
 	"github.com/tuanla/tbot/internal/harness"
 )
 
 func decodeEnvelope(t *testing.T, raw string) config.Envelope {
 	t.Helper()
+	obj, err := extract.Object(raw)
+	if err != nil {
+		t.Fatalf("extract.Object(%q): %v", raw, err)
+	}
 	var env config.Envelope
-	if err := json.Unmarshal([]byte(raw), &env); err != nil {
-		t.Fatalf("unmarshal envelope %q: %v", raw, err)
+	if err := json.Unmarshal(obj, &env); err != nil {
+		t.Fatalf("unmarshal envelope from %q: %v", raw, err)
 	}
 	return env
 }
@@ -272,5 +277,70 @@ func TestLoadScript_MissingFileErrors(t *testing.T) {
 	_, err := LoadScript(filepath.Join(t.TempDir(), "missing.json"))
 	if err == nil {
 		t.Fatal("LoadScript: want error for missing file, got nil")
+	}
+}
+
+// TestRun_WrapsEnvelopeWithSessionID asserts the mock now speaks the real
+// CLIs' wrapper dialect: stdout is a JSON object whose "result" string
+// holds the envelope and whose "session_id" is stable per agent.
+func TestRun_WrapsEnvelopeWithSessionID(t *testing.T) {
+	h := New(Script{
+		"coder": {{Envelope: config.Envelope{Status: config.StatusCompleted, Message: "first"}}},
+	})
+
+	out, err := h.Run(context.Background(), harness.RunRequest{AgentName: "coder", Invocation: 0})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got := extract.SessionID(out); got != SessionID("coder") {
+		t.Errorf("extract.SessionID(out) = %q, want %q", got, SessionID("coder"))
+	}
+	env := decodeEnvelope(t, out)
+	if env.Status != config.StatusCompleted || env.Message != "first" {
+		t.Errorf("envelope = %+v, want status=%s message=first", env, config.StatusCompleted)
+	}
+}
+
+// TestRun_ResumeWithMatchingSessionSucceeds asserts a correctly threaded
+// resume is accepted.
+func TestRun_ResumeWithMatchingSessionSucceeds(t *testing.T) {
+	h := New(Script{
+		"coder": {
+			{Envelope: config.Envelope{Status: config.StatusCompleted, Message: "first"}},
+			{Envelope: config.Envelope{Status: config.StatusCompleted, Message: "second"}},
+		},
+	})
+
+	out, err := h.Run(context.Background(), harness.RunRequest{
+		AgentName:  "coder",
+		Invocation: 1,
+		SessionID:  SessionID("coder"),
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if env := decodeEnvelope(t, out); env.Message != "second" {
+		t.Errorf("envelope = %+v, want message=second", env)
+	}
+}
+
+// TestRun_ResumeWithWrongSessionErrors asserts a mis-threaded session ID —
+// the workflow handing agent A's session to agent B — fails loudly.
+func TestRun_ResumeWithWrongSessionErrors(t *testing.T) {
+	h := New(Script{
+		"coder": {{Envelope: config.Envelope{Status: config.StatusCompleted}}},
+	})
+
+	_, err := h.Run(context.Background(), harness.RunRequest{
+		AgentName:  "coder",
+		Invocation: 0,
+		SessionID:  "mock-session-tester",
+	})
+	if err == nil {
+		t.Fatal("Run: want error for mismatched session ID, got nil")
+	}
+	if !strings.Contains(err.Error(), "mock-session-tester") || !strings.Contains(err.Error(), SessionID("coder")) {
+		t.Errorf("error %q should name both the got and want session IDs", err.Error())
 	}
 }

@@ -154,9 +154,16 @@ func TestRunAgent_WritesRawFileAndReturnsPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read raw file: %v", err)
 	}
-	wantBytes, err := json.Marshal(scripted)
+	envBytes, err := json.Marshal(scripted)
 	if err != nil {
 		t.Fatalf("marshal expected envelope: %v", err)
+	}
+	wantBytes, err := json.Marshal(struct {
+		Result    string `json:"result"`
+		SessionID string `json:"session_id"`
+	}{Result: string(envBytes), SessionID: mock.SessionID("coder")})
+	if err != nil {
+		t.Fatalf("marshal expected wrapper: %v", err)
 	}
 	if string(gotBytes) != string(wantBytes) {
 		t.Fatalf("raw file contents = %q, want %q (byte-for-byte harness stdout)", gotBytes, wantBytes)
