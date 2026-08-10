@@ -308,7 +308,8 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       // these actually take visual effect.
       if (e.signal && state && state.Phase === 'waiting_signal' && state.WaitingSignal === e.signal)
         p.style.stroke = 'var(--st-info)';
-      if (e.to === 'human' && state && state.Phase === 'waiting_human')
+      if (e.to === 'human' && state && state.Phase === 'waiting_human' &&
+          (e.from === '*' || e.from === state.CurrentAgent))
         p.style.stroke = 'var(--st-info)';
       if (e.final) p.style.stroke = stVar(result.Outcome);
       root.appendChild(p);
