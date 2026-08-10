@@ -21,9 +21,12 @@ with zero validation retries (see the architecture doc's "Known gaps" for
 the observed wrapper shape); per-agent git worktrees with branch-chaining
 and cleanup; `PublishArtifact`, which copies an agent's `diff`/`report`
 artifacts out of its worktree before cleanup so they survive the run;
-worker/starter/signal CLIs; and a live-verified crash-resume property (a
-killed worker resumes a run with no duplicated work) plus a live-verified
-`NEED_INFO` human-in-the-loop pause/resume/escalate cycle.
+worker/starter/signal CLIs; a minimal web UI embedded in the worker
+(run list, run detail with live `GetState`, artifacts, and an answer form
+for paused runs — live-verified end-to-end against the mock harness); and a
+live-verified crash-resume property (a killed worker resumes a run with no
+duplicated work) plus a live-verified `NEED_INFO` human-in-the-loop
+pause/resume/escalate cycle.
 
 **What doesn't (yet):** the **`codex`** harness is a registered stub only:
 `config.KnownHarnesses` lists it and a config naming it loads fine, but
@@ -90,6 +93,11 @@ Both `cmd/worker` and `cmd/starter` read `$TEMPORAL_ADDRESS` (default
   actually invokes it.
 - `TBOT_ARTIFACTS_DIR` (worker only): root directory for raw agent output.
   Defaults to `artifacts` (relative to the worker's working directory).
+- `TBOT_UI_ADDR` (worker only): listen address for the embedded web UI.
+  Defaults to `127.0.0.1:8484` — loopback-only on purpose, because the UI's
+  signal endpoint is unauthenticated. If the address can't be bound (e.g. a
+  second worker is already serving it), the worker logs the error and keeps
+  running without the UI.
 
 ### The real harnesses run fully unattended
 
@@ -133,6 +141,9 @@ make worker-mock
 This registers the `mock` harness (loaded from
 `examples/critic-loop.mock.json`), the workflow interpreter, and the
 `RunAgent`/`ValidateOutput` activities, then serves the `tbot` task queue.
+It also serves tbot's own web UI at `http://127.0.0.1:8484` — a run list,
+per-run detail (live state, result, artifacts), and an answer box for runs
+paused on `NEED_INFO` or an external signal.
 
 **Terminal 3 — run the example workflow:**
 

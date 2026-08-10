@@ -13,6 +13,7 @@ make test                # go test ./...
 go test ./internal/workflow -run TestName   # single test
 make dev-server          # temporal server start-dev (localhost:7233, UI :8233)
 make worker-mock         # worker with scripted mock harness (examples/critic-loop.mock.json)
+                         # every worker also serves the web UI at http://127.0.0.1:8484 (TBOT_UI_ADDR overrides)
 make worker-mock MOCK_SCRIPT=examples/need-info.mock.json   # alternate mock script
 make worker              # worker with only the real claude-code harness
 make run-example         # starter: runs examples/critic-loop.json end to end
@@ -34,6 +35,7 @@ Strict one-way import layering — nothing flows the other way:
 - **`internal/extract`** — stdlib-only envelope unwrapping (bare JSON, markdown-fenced, or wrapper objects like `claude`'s `result` string field). Deliberately separate from `activities`.
 - **`internal/worktree`** — per-agent git worktrees/branches: branch `tbot/<short-run-id>/<agent>`, worktree under `<repo>/.tbot/worktrees/`. Base-ref chaining: each agent branches from the previous agent's branch. `Prepare` is idempotent on identity but fast-forwards (`--ff-only`) onto the caller's `BaseRef` on reuse — a diverged branch is a hard error. Cleanup removes worktrees but **keeps branches** (they are the `branch`-typed artifacts).
 - **`schemas/`** — JSON Schemas compiled into the binary via `go:embed`. `ValidateOutput` resolves an agent's `response_schema` by **base name only** against `schemas.ResponseSchemas` — adding a new role schema means adding the file *and* registering it in [schemas/embed.go](schemas/embed.go).
+- **`internal/ui`** — the embedded web UI (run list, run detail, answer form), served from an HTTP listener inside `cmd/worker`. Dials nothing and reads no env itself: the worker hands it its Temporal client and artifacts dir. Talks to Temporal via visibility + the `GetState` query; only queries **running** workflows (closed runs show the Temporal status + `RunResult` instead). The signal endpoint is unauthenticated — the default bind is loopback-only for that reason.
 - **`cmd/worker`, `cmd/starter`, `cmd/signal`** — wiring binaries.
 
 ## Rules that will bite you if ignored
@@ -51,7 +53,7 @@ Strict one-way import layering — nothing flows the other way:
 - `cursor`: real, output shape verified live (2026-08-10 dogfood run; flat wrapper with string `result` field, same extract path as claude-code).
 - `codex`: registered stub — loads/validates in config, but `Run` always errors.
 
-Env vars (worker): `TEMPORAL_ADDRESS` (also starter, default `localhost:7233`), `TBOT_MOCK_SCRIPT`, `TBOT_ARTIFACTS_DIR` (default `artifacts/`).
+Env vars (worker): `TEMPORAL_ADDRESS` (also starter, default `localhost:7233`), `TBOT_MOCK_SCRIPT`, `TBOT_ARTIFACTS_DIR` (default `artifacts/`), `TBOT_UI_ADDR` (default `127.0.0.1:8484`; bind failure is logged, not fatal).
 
 ## Documentation discipline
 

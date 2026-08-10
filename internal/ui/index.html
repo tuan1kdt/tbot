@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tbot</title>
+<style>
+:root{
+  --ground:#151413;--panel:#1b1a19;--sunk:#100f0e;
+  --ink:#ece5da;--ink-2:#a8a29a;--ink-3:#7b7671;
+  --hair:rgba(236,229,218,.13);--hair-2:rgba(236,229,218,.06);
+  --gold:#e1ad66;--gold-dim:#8a6c37;
+  --st-idle:#8f8a85;--st-run:#e1ad66;--st-ok:#8ca87e;--st-bug:#cf7048;--st-info:#7d9fd1;--st-fail:#c0564f;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5}
+a{color:var(--gold);text-decoration:none}
+a:hover{color:var(--ink)}
+header{display:flex;align-items:center;gap:14px;padding:0 20px;height:50px;border-bottom:1px solid var(--hair);background:var(--panel)}
+header .brand{font-size:16px;font-weight:600;letter-spacing:.02em}
+header .tag{font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:var(--gold);border:1px solid var(--gold-dim);padding:2px 5px;border-radius:2px}
+header .conn{margin-left:auto;font-size:10px;color:var(--ink-3)}
+main{max-width:1100px;margin:0 auto;padding:24px 20px 60px}
+h1{font-size:20px;font-weight:600;margin:0 0 18px}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:9px;letter-spacing:.15em;text-transform:uppercase;color:var(--ink-3);padding:8px 10px;border-bottom:1px solid var(--hair)}
+td{padding:11px 10px;border-bottom:1px solid var(--hair-2);vertical-align:top}
+tr.row:hover{background:var(--hair-2)}
+.pill{display:inline-block;font-size:10px;letter-spacing:.08em;padding:3px 8px;border-radius:2px;border:1px solid;white-space:nowrap}
+.st-idle{color:var(--st-idle);border-color:var(--st-idle)}
+.st-run{color:var(--st-run);border-color:var(--st-run)}
+.st-ok{color:var(--st-ok);border-color:var(--st-ok)}
+.st-bug{color:var(--st-bug);border-color:var(--st-bug)}
+.st-info{color:var(--st-info);border-color:var(--st-info)}
+.st-fail{color:var(--st-fail);border-color:var(--st-fail)}
+.dim{color:var(--ink-3);font-size:11px}
+.muted{color:var(--ink-2)}
+.panel{border:1px solid var(--hair);border-radius:4px;background:var(--panel);padding:14px 16px;margin-bottom:16px}
+.panel h2{font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3);margin:0 0 12px;font-weight:400}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px}
+.kv .k{color:var(--ink-3);font-size:11px}
+.empty{padding:40px 0;text-align:center;color:var(--ink-3)}
+.err{border:1px solid var(--st-fail);color:var(--st-fail);border-radius:4px;padding:10px 14px;margin-bottom:16px;font-size:12px}
+.note{color:var(--st-info);font-size:11px;margin-top:6px}
+#answer{border-color:var(--st-info)}
+#answer textarea{width:100%;min-height:70px;resize:vertical;background:var(--sunk);border:1px solid var(--hair);border-radius:4px;color:var(--ink);font:inherit;padding:10px 12px;margin-bottom:10px}
+#answer button{background:none;border:1px solid var(--gold);color:var(--gold);font:inherit;font-size:10px;letter-spacing:.12em;text-transform:uppercase;padding:8px 18px;border-radius:4px;cursor:pointer}
+#answer button:hover{background:rgba(225,173,102,.14)}
+#answer button:disabled{opacity:.45;cursor:default}
+.back{display:inline-block;margin-bottom:14px;font-size:11px}
+pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">tbot</span>
+  <span class="tag">orchestrator</span>
+  <span class="conn" id="conn">connecting…</span>
+</header>
+<main>
+  <div id="view-list" hidden>
+    <h1>Workflow runs</h1>
+    <div id="list-body"></div>
+  </div>
+  <div id="view-detail" hidden>
+    <a class="back" href="#/">← runs</a>
+    <div id="d-head"></div>
+    <div id="d-error"></div>
+    <div class="panel" id="d-state" hidden></div>
+    <div class="panel" id="answer" hidden>
+      <h2 id="answer-title">Answer</h2>
+      <textarea id="answer-text" placeholder="Answer the agent — this sends a Temporal signal and resumes the workflow…"></textarea>
+      <button id="answer-send" type="button">Send signal</button>
+      <div class="note" id="answer-note" hidden></div>
+    </div>
+    <div class="panel" id="d-result" hidden></div>
+    <div class="panel" id="d-files" hidden></div>
+  </div>
+</main>
+<script>
+'use strict';
+(function(){
+  // Status / phase / outcome → color class. One vocabulary everywhere.
+  var ST = {
+    running:'run', RUNNING:'run',
+    completed:'ok', COMPLETED:'ok', TESTED:'ok',
+    failed:'fail', terminated:'fail', timed_out:'fail', FAILED:'fail',
+    waiting_human:'info', waiting_signal:'info', NEED_INFO:'info',
+    BUG_DETECTED:'bug', BUDGET_EXHAUSTED:'bug', ESCALATED:'bug',
+    canceled:'idle', done:'idle', continued_as_new:'idle'
+  };
+  function pill(text){
+    var s = document.createElement('span');
+    s.className = 'pill st-' + (ST[text] || 'idle');
+    s.textContent = text;
+    return s;
+  }
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function fmtTime(t){ return t ? t.replace('T',' ').replace('Z','') + ' UTC' : '—'; }
+
+  var conn = document.getElementById('conn');
+  var views = { list: document.getElementById('view-list'), detail: document.getElementById('view-detail') };
+  var currentWf = null;   // workflow ID when on the detail view
+  var inflight = false;
+
+  function route(){
+    var m = location.hash.match(/^#\/run\/(.+)$/);
+    currentWf = m ? decodeURIComponent(m[1]) : null;
+    views.list.hidden = !!currentWf;
+    views.detail.hidden = !currentWf;
+    if (currentWf) {
+      // A new run's answer box starts clean; switching runs must not leak.
+      answerText.value = '';
+      answerNote.hidden = true;
+      answerPanel.hidden = true;
+      document.getElementById('d-state').hidden = true;
+      document.getElementById('d-result').hidden = true;
+      document.getElementById('d-files').hidden = true;
+      document.getElementById('d-head').textContent = '';
+      document.getElementById('d-error').textContent = '';
+    }
+    tick();
+  }
+
+  function tick(){
+    if (inflight) return;
+    inflight = true;
+    var wf = currentWf;
+    var url = wf ? '/api/runs/' + encodeURIComponent(wf) : '/api/runs';
+    fetch(url).then(function(res){
+      if (!res.ok) return res.text().then(function(t){ throw new Error(res.status + ': ' + t); });
+      return res.json();
+    }).then(function(data){
+      conn.textContent = 'live · polling 2s';
+      if (wf !== currentWf) return; // route changed mid-flight
+      if (wf) renderDetail(data); else renderList(data.runs || []);
+    }).catch(function(err){
+      conn.textContent = 'unreachable: ' + err.message;
+    }).finally(function(){ inflight = false; });
+  }
+
+  function renderList(runs){
+    var body = document.getElementById('list-body');
+    body.textContent = '';
+    if (!runs.length) {
+      body.appendChild(el('div', 'empty', 'No runs yet. Start one with `make run-example`.'));
+      return;
+    }
+    var table = el('table');
+    var thead = el('thead'); var hr = el('tr');
+    ['Status','Workflow','Started','Closed'].forEach(function(h){ hr.appendChild(el('th', null, h)); });
+    thead.appendChild(hr); table.appendChild(thead);
+    var tbody = el('tbody');
+    runs.forEach(function(r){
+      var tr = el('tr', 'row');
+      var tdSt = el('td'); tdSt.appendChild(pill(r.status)); tr.appendChild(tdSt);
+      var tdWf = el('td');
+      var a = el('a', null, r.workflowId);
+      a.href = '#/run/' + encodeURIComponent(r.workflowId);
+      tdWf.appendChild(a);
+      tdWf.appendChild(el('div', 'dim', r.runId));
+      tr.appendChild(tdWf);
+      tr.appendChild(el('td', 'muted', fmtTime(r.startTime)));
+      tr.appendChild(el('td', 'muted', fmtTime(r.closeTime)));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+
+  var answerPanel = document.getElementById('answer');
+  var answerTitle = document.getElementById('answer-title');
+  var answerText = document.getElementById('answer-text');
+  var answerSend = document.getElementById('answer-send');
+  var answerNote = document.getElementById('answer-note');
+  var answerSignal = '';
+
+  answerSend.addEventListener('click', function(){
+    var payload = answerText.value.trim();
+    if (!currentWf) return;
+    if (!payload) {
+      answerNote.textContent = 'Type an answer first — an empty payload is rejected.';
+      answerNote.hidden = false;
+      return;
+    }
+    answerSend.disabled = true;
+    fetch('/api/runs/' + encodeURIComponent(currentWf) + '/signal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: answerSignal, payload: payload })
+    }).then(function(res){
+      if (!res.ok) return res.text().then(function(t){ throw new Error(t); });
+      answerText.value = '';
+      answerNote.textContent = 'Signal ' + (answerSignal || 'human-answer') + ' sent — resuming…';
+      answerNote.hidden = false;
+    }).catch(function(err){
+      answerNote.textContent = 'Send failed: ' + err.message;
+      answerNote.hidden = false;
+    }).finally(function(){ answerSend.disabled = false; });
+  });
+
+  function renderDetail(d){
+    var head = document.getElementById('d-head');
+    head.textContent = '';
+    var h = el('h1');
+    h.appendChild(document.createTextNode(d.workflowId + ' '));
+    h.appendChild(pill(d.status));
+    head.appendChild(h);
+    head.appendChild(el('div', 'dim', 'run ' + d.runId + ' · started ' + fmtTime(d.startTime) + (d.closeTime ? ' · closed ' + fmtTime(d.closeTime) : '')));
+
+    var errBox = document.getElementById('d-error');
+    errBox.textContent = '';
+    [d.stateError, d.resultError].forEach(function(msg){
+      if (msg) errBox.appendChild(el('div', 'err', msg));
+    });
+
+    // Live state (running only).
+    var stPanel = document.getElementById('d-state');
+    stPanel.hidden = !d.state;
+    stPanel.textContent = '';
+    if (d.state) {
+      var st = d.state;
+      stPanel.appendChild(el('h2', null, 'Live state'));
+      var kv = el('div', 'kv');
+      function row(k, node){
+        kv.appendChild(el('span', 'k', k));
+        var v = el('span');
+        if (typeof node === 'string') v.textContent = node; else v.appendChild(node);
+        kv.appendChild(v);
+      }
+      row('phase', pill(st.Phase));
+      row('current agent', st.CurrentAgent || '—');
+      if (st.WaitingSignal) row('waiting signal', st.WaitingSignal);
+      row('loop budget left', String(st.BudgetRemaining));
+      Object.keys(st.Loops || {}).sort().forEach(function(edge){
+        row('loop ' + edge, String(st.Loops[edge]) + ' traversals');
+      });
+      stPanel.appendChild(kv);
+      var agents = st.Agents || {};
+      var names = Object.keys(agents).sort();
+      if (names.length) {
+        var t = el('table'); t.style.marginTop = '12px';
+        var tr0 = el('tr');
+        ['Agent','Last status','Invocations','Validation retries'].forEach(function(hd){ tr0.appendChild(el('th', null, hd)); });
+        t.appendChild(tr0);
+        names.forEach(function(n){
+          var a = agents[n], tr = el('tr');
+          tr.appendChild(el('td', null, n));
+          var tdS = el('td'); tdS.appendChild(pill(a.LastStatus || '—')); tr.appendChild(tdS);
+          tr.appendChild(el('td', 'muted', String(a.Invocations)));
+          tr.appendChild(el('td', 'muted', String(a.ValidationRetries)));
+          t.appendChild(tr);
+        });
+        stPanel.appendChild(t);
+      }
+    }
+
+    // Answer panel: persistent node — show/hide only, never recreate,
+    // or every poll would eat a half-typed answer.
+    var waiting = d.state && (d.state.Phase === 'waiting_human' || d.state.Phase === 'waiting_signal');
+    if (waiting) {
+      answerSignal = d.state.Phase === 'waiting_signal' ? d.state.WaitingSignal : '';
+      answerTitle.textContent = d.state.Phase === 'waiting_signal'
+        ? 'Waiting on signal · ' + d.state.WaitingSignal
+        : 'Agent needs an answer · human-answer';
+    }
+    answerPanel.hidden = !waiting;
+
+    // Result (closed only).
+    var resPanel = document.getElementById('d-result');
+    resPanel.hidden = !d.result;
+    resPanel.textContent = '';
+    if (d.result) {
+      var r = d.result;
+      resPanel.appendChild(el('h2', null, 'Result'));
+      var kv2 = el('div', 'kv');
+      function row2(k, node){
+        kv2.appendChild(el('span', 'k', k));
+        var v = el('span');
+        if (typeof node === 'string') v.textContent = node; else v.appendChild(node);
+        kv2.appendChild(v);
+      }
+      row2('outcome', pill(r.Outcome));
+      row2('final agent', r.FinalAgent || '—');
+      row2('final status', r.FinalStatus || '—');
+      resPanel.appendChild(kv2);
+      if (r.Message) resPanel.appendChild(el('pre', null, r.Message));
+      (r.Artifacts || []).forEach(function(a){
+        resPanel.appendChild(el('div', 'dim', a.type + ' · ' + a.ref));
+      });
+    }
+
+    // Artifact files on disk.
+    var files = d.artifacts || [];
+    var fPanel = document.getElementById('d-files');
+    fPanel.hidden = !files.length;
+    fPanel.textContent = '';
+    if (files.length) {
+      fPanel.appendChild(el('h2', null, 'Artifacts on disk'));
+      files.forEach(function(f){
+        var line = el('div');
+        var a = el('a', null, f.name);
+        a.href = '/api/runs/' + encodeURIComponent(d.workflowId) + '/artifacts/' + encodeURIComponent(f.name);
+        a.target = '_blank';
+        line.appendChild(a);
+        line.appendChild(el('span', 'dim', ' ' + f.size + ' B · ' + fmtTime(f.modTime)));
+        fPanel.appendChild(line);
+      });
+    }
+  }
+
+  window.addEventListener('hashchange', route);
+  setInterval(tick, 2000);
+  route();
+})();
+</script>
+</body>
+</html>

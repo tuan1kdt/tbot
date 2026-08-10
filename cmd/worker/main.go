@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 
@@ -16,8 +17,14 @@ import (
 	"github.com/tuanla/tbot/internal/harness/defaultset"
 	"github.com/tuanla/tbot/internal/harness/mock"
 	"github.com/tuanla/tbot/internal/temporalclient"
+	"github.com/tuanla/tbot/internal/ui"
 	"github.com/tuanla/tbot/internal/workflow"
 )
+
+// defaultUIAddr is loopback-only on purpose: the UI's signal endpoint is
+// unauthenticated, so it must not be reachable off-machine unless the
+// operator explicitly rebinds it via TBOT_UI_ADDR.
+const defaultUIAddr = "127.0.0.1:8484"
 
 func main() {
 	if err := run(); err != nil {
@@ -63,6 +70,21 @@ func run() error {
 	w := worker.New(c, workflow.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(workflow.Run)
 	w.RegisterActivity(acts)
+
+	// The embedded web UI shares this worker's client and artifacts dir.
+	// A bind failure (port taken — e.g. a second worker) is logged, not
+	// fatal: the worker's job is running workflows, the UI is auxiliary.
+	uiAddr := os.Getenv("TBOT_UI_ADDR")
+	if uiAddr == "" {
+		uiAddr = defaultUIAddr
+	}
+	uiServer := ui.NewServer(c, artifactsDir)
+	go func() {
+		log.Printf("tbot ui: http://%s", uiAddr)
+		if err := http.ListenAndServe(uiAddr, uiServer.Routes()); err != nil {
+			log.Printf("tbot ui: listener failed (worker continues): %v", err)
+		}
+	}()
 
 	harnessesDesc := "none"
 	if len(registered) > 0 {
