@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/template"
 	"time"
 
 	"go.temporal.io/sdk/activity"
 
+	"github.com/tuanla/tbot/internal/extract"
 	"github.com/tuanla/tbot/internal/harness"
 )
 
@@ -38,11 +40,21 @@ type RunAgentInput struct {
 	PromptTemplate string // absolute path
 	Workdir        string // "" = worker's cwd
 	Params         PromptParams
+	// SessionID, when non-empty, marks this a follow-up turn: RunAgent
+	// skips the prompt template entirely, builds a short hardcoded
+	// follow-up message from Params (see followupMessage), and asks the
+	// harness to resume this CLI session.
+	SessionID string
 }
 
 // RunAgentOutput is the result of the RunAgent activity.
 type RunAgentOutput struct {
 	RawPath string // absolute path to the raw output file
+	// SessionID is the top-level "session_id" in the harness's raw output,
+	// "" when the harness reports none. The workflow stores it per agent
+	// and threads it back in as RunAgentInput.SessionID on that agent's
+	// next invocation, so the agent converses in one session per run.
+	SessionID string
 }
 
 // RunAgent renders in.PromptTemplate with in.Params, invokes the named
@@ -60,9 +72,15 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", err)
 	}
 
-	prompt, err := renderPrompt(in.PromptTemplate, in.Params)
-	if err != nil {
-		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", err)
+	var prompt string
+	if in.SessionID != "" {
+		prompt = followupMessage(in.Params)
+	} else {
+		var renderErr error
+		prompt, renderErr = renderPrompt(in.PromptTemplate, in.Params)
+		if renderErr != nil {
+			return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", renderErr)
+		}
 	}
 
 	req := harness.RunRequest{
@@ -70,6 +88,7 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 		Workdir:    in.Workdir,
 		AgentName:  in.AgentName,
 		Invocation: in.Invocation,
+		SessionID:  in.SessionID,
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		req.Timeout = time.Until(deadline)
@@ -86,7 +105,7 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 	if err != nil {
 		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", err)
 	}
-	return RunAgentOutput{RawPath: rawPath}, nil
+	return RunAgentOutput{RawPath: rawPath, SessionID: extract.SessionID(raw)}, nil
 }
 
 // renderPrompt reads and parses the template at path and executes it with
@@ -109,6 +128,33 @@ func renderPrompt(path string, params PromptParams) (string, error) {
 		return "", fmt.Errorf("render prompt template %s: %w", path, err)
 	}
 	return buf.String(), nil
+}
+
+// followupMessage builds the hardcoded message a follow-up turn sends into
+// an existing session instead of re-rendering the prompt template. The
+// task is deliberately not repeated — the session already has it.
+//
+// Order matters: a validation retry keeps the turn's original
+// Feedback/HumanAnswer in params and only adds ValidationError, so the
+// error must win; HumanAnswer similarly outranks the stale Feedback it may
+// accompany. Feedback and SignalPayload can genuinely co-occur (a signal
+// edge threads both) and are combined.
+func followupMessage(p PromptParams) string {
+	if p.ValidationError != "" {
+		return fmt.Sprintf("Your last response was not a valid agent envelope. Errors: %s. Respond again with only the corrected JSON envelope.", p.ValidationError)
+	}
+	if p.HumanAnswer != "" {
+		return fmt.Sprintf("You previously responded with NEED_INFO. Here is the human's answer:\n\n%s\n\nContinue the task and finish with the same JSON envelope format as before.", p.HumanAnswer)
+	}
+	var b strings.Builder
+	if p.Feedback != "" {
+		fmt.Fprintf(&b, "Feedback on your work:\n\n%s\n\n", p.Feedback)
+	}
+	if p.SignalPayload != "" {
+		fmt.Fprintf(&b, "An external signal arrived with this payload:\n\n%s\n\n", p.SignalPayload)
+	}
+	b.WriteString("Address it and finish with the same JSON envelope format as before.")
+	return b.String()
 }
 
 // startHeartbeat starts a goroutine that calls activity.RecordHeartbeat
