@@ -14,6 +14,7 @@ import (
 
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
+	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
@@ -21,6 +22,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/tuanla/tbot/internal/config"
 	"github.com/tuanla/tbot/internal/workflow"
 )
 
@@ -34,6 +36,7 @@ type fakeTemporal struct {
 	queryFn    func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error)
 	getFn      func(ctx context.Context, workflowID, runID string) client.WorkflowRun
 	signalFn   func(ctx context.Context, workflowID, runID, signalName string, arg any) error
+	historyFn  func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator
 }
 
 func (f *fakeTemporal) ListWorkflow(ctx context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -69,6 +72,13 @@ func (f *fakeTemporal) SignalWorkflow(ctx context.Context, workflowID, runID, si
 		f.t.Fatal("unexpected SignalWorkflow call")
 	}
 	return f.signalFn(ctx, workflowID, runID, signalName, arg)
+}
+
+func (f *fakeTemporal) GetWorkflowHistory(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+	if f.historyFn == nil {
+		f.t.Fatal("unexpected GetWorkflowHistory call")
+	}
+	return f.historyFn(ctx, workflowID, runID, isLongPoll, filterType)
 }
 
 // fakeEncodedValue returns a canned workflow.State from Get, mirroring what
@@ -111,6 +121,57 @@ func (r fakeWorkflowRun) Get(ctx context.Context, valuePtr any) error {
 
 func (r fakeWorkflowRun) GetWithOptions(ctx context.Context, valuePtr any, options client.WorkflowRunGetOptions) error {
 	return r.Get(ctx, valuePtr)
+}
+
+// fakeHistoryIterator plays back canned events, or fails the first Next.
+type fakeHistoryIterator struct {
+	events []*historypb.HistoryEvent
+	err    error
+	i      int
+}
+
+func (it *fakeHistoryIterator) HasNext() bool {
+	return it.err != nil || it.i < len(it.events)
+}
+
+func (it *fakeHistoryIterator) Next() (*historypb.HistoryEvent, error) {
+	if it.err != nil {
+		return nil, it.err
+	}
+	e := it.events[it.i]
+	it.i++
+	return e, nil
+}
+
+// startedEvent builds a WorkflowExecutionStarted history event whose input
+// payload encodes the given RunInput, exactly as ExecuteWorkflow records it.
+func startedEvent(t *testing.T, in workflow.RunInput) *historypb.HistoryEvent {
+	t.Helper()
+	payloads, err := converter.GetDefaultDataConverter().ToPayloads(in)
+	if err != nil {
+		t.Fatalf("encode RunInput: %v", err)
+	}
+	return &historypb.HistoryEvent{
+		EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+		Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+			WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{Input: payloads},
+		},
+	}
+}
+
+func criticLoopConfig() config.Config {
+	return config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock"},
+			"tester": {Harness: "mock"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: "COMPLETED", To: "tester"},
+			{From: "tester", On: "BUG_DETECTED", To: "coder", Loop: true},
+			{From: "*", On: "NEED_INFO", To: "human"},
+		},
+	}
 }
 
 func execInfo(workflowID, runID, typeName string, status enumspb.WorkflowExecutionStatus, start time.Time, closed *time.Time) *workflowpb.WorkflowExecutionInfo {
@@ -224,6 +285,11 @@ func TestRunDetail_RunningQueriesStateAndSkipsResult(t *testing.T) {
 		},
 		// getFn nil: fetching the result of a running workflow would block —
 		// the fake fails the test if it is called.
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
 	}
 
 	var resp struct {
@@ -270,6 +336,11 @@ func TestRunDetail_QueryFailureDegrades(t *testing.T) {
 		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
 			return nil, errors.New("no worker available")
 		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
 	}
 
 	var resp struct {
@@ -303,6 +374,11 @@ func TestRunDetail_ClosedFetchesResultAndSkipsQuery(t *testing.T) {
 			return fakeWorkflowRun{result: workflow.RunResult{Outcome: "COMPLETED", FinalAgent: "tester", FinalStatus: "TESTED"}}
 		},
 		// queryFn nil: closed runs must not be queried.
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
 	}
 
 	var resp struct {
@@ -334,6 +410,11 @@ func TestRunDetail_FailedRunSurfacesResultError(t *testing.T) {
 		},
 		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
 			return fakeWorkflowRun{err: errors.New("workflow execution error: budgets exceeded")}
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
 		},
 	}
 
@@ -372,6 +453,11 @@ func TestRunDetail_ListsArtifactsByRunID(t *testing.T) {
 		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
 			return fakeWorkflowRun{result: workflow.RunResult{Outcome: "COMPLETED"}}
 		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
 	}
 
 	var resp struct {
@@ -401,6 +487,11 @@ func TestRunDetail_MissingArtifactsDirIsEmptyList(t *testing.T) {
 		},
 		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
 			return fakeEncodedValue{state: workflow.State{Phase: "running"}}, nil
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
 		},
 	}
 
@@ -521,5 +612,159 @@ func TestArtifactContent_RejectsTraversal(t *testing.T) {
 	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1/artifacts/..%2Fsecret.txt", "", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRunDetail_RunningIncludesGraph(t *testing.T) {
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil)), nil
+		},
+		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
+			return fakeEncodedValue{state: workflow.State{Phase: "running", CurrentAgent: "coder"}}, nil
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			if isLongPoll {
+				t.Error("isLongPoll = true, want false (single fetch, not tracking)")
+			}
+			if runID != "run-1" {
+				t.Errorf("history runID = %q, want run-1 (pinned to the described run)", runID)
+			}
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig(), Task: "demo"}),
+			}}
+		},
+	}
+
+	var resp struct {
+		Graph *struct {
+			Nodes []struct {
+				ID      string `json:"id"`
+				Kind    string `json:"kind"`
+				Harness string `json:"harness"`
+				Start   bool   `json:"start"`
+			} `json:"nodes"`
+			Edges []struct {
+				From string `json:"from"`
+				On   string `json:"on"`
+				To   string `json:"to"`
+				Loop bool   `json:"loop"`
+			} `json:"edges"`
+		} `json:"graph"`
+		GraphError string `json:"graphError"`
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.GraphError != "" {
+		t.Fatalf("graphError = %q, want empty", resp.GraphError)
+	}
+	if resp.Graph == nil {
+		t.Fatalf("graph is null; body: %s", rec.Body.String())
+	}
+	if len(resp.Graph.Nodes) != 3 || len(resp.Graph.Edges) != 3 {
+		t.Fatalf("graph = %d nodes / %d edges, want 3 / 3", len(resp.Graph.Nodes), len(resp.Graph.Edges))
+	}
+	if resp.Graph.Nodes[0].ID != "coder" || !resp.Graph.Nodes[0].Start || resp.Graph.Nodes[0].Harness != "mock" {
+		t.Errorf("first node = %+v, want coder/start/mock", resp.Graph.Nodes[0])
+	}
+	if resp.Graph.Nodes[2].Kind != "human" {
+		t.Errorf("last node kind = %q, want human", resp.Graph.Nodes[2].Kind)
+	}
+	if !resp.Graph.Edges[1].Loop {
+		t.Error("tester->coder edge lost loop=true")
+	}
+}
+
+func TestRunDetail_ClosedIncludesGraph(t *testing.T) {
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	closed := start.Add(5 * time.Minute)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, start, &closed)), nil
+		},
+		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
+			return fakeWorkflowRun{result: workflow.RunResult{Outcome: "COMPLETED", FinalAgent: "tester", FinalStatus: "TESTED"}}
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+
+	var resp struct {
+		Graph      json.RawMessage `json:"graph"`
+		GraphError string          `json:"graphError"`
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.GraphError != "" || string(resp.Graph) == "null" {
+		t.Errorf("closed run: graph=%s graphError=%q, want a graph and no error", resp.Graph, resp.GraphError)
+	}
+}
+
+func TestRunDetail_GraphFailureDegrades(t *testing.T) {
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		iter    *fakeHistoryIterator
+		wantErr string
+	}{
+		{
+			name:    "history fetch fails",
+			iter:    &fakeHistoryIterator{err: errors.New("history unavailable")},
+			wantErr: "history unavailable",
+		},
+		{
+			name:    "first event is not WorkflowExecutionStarted",
+			iter:    &fakeHistoryIterator{events: []*historypb.HistoryEvent{{EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED}}},
+			wantErr: "not a WorkflowExecutionStarted event",
+		},
+		{
+			name:    "empty history",
+			iter:    &fakeHistoryIterator{},
+			wantErr: "empty history",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeTemporal{
+				t: t,
+				describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+					return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil)), nil
+				},
+				queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
+					return fakeEncodedValue{state: workflow.State{Phase: "running"}}, nil
+				},
+				historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+					return tt.iter
+				},
+			}
+			var resp struct {
+				State      json.RawMessage `json:"state"`
+				Graph      json.RawMessage `json:"graph"`
+				GraphError string          `json:"graphError"`
+			}
+			rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (graph failure must degrade, not 500); body: %s", rec.Code, rec.Body.String())
+			}
+			if string(resp.Graph) != "null" {
+				t.Errorf("graph = %s, want null", resp.Graph)
+			}
+			if !strings.Contains(resp.GraphError, tt.wantErr) {
+				t.Errorf("graphError = %q, want it to contain %q", resp.GraphError, tt.wantErr)
+			}
+			if string(resp.State) == "null" {
+				t.Error("state was blanked by a graph failure; the two must degrade independently")
+			}
+		})
 	}
 }

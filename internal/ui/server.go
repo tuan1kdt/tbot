@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -33,6 +34,7 @@ type temporalAPI interface {
 	QueryWorkflow(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error)
 	GetWorkflow(ctx context.Context, workflowID, runID string) client.WorkflowRun
 	SignalWorkflow(ctx context.Context, workflowID, runID, signalName string, arg any) error
+	GetWorkflowHistory(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator
 }
 
 // Server holds the UI's dependencies. Construct with NewServer.
@@ -112,6 +114,8 @@ type runDetail struct {
 	Result      *workflow.RunResult `json:"result"`
 	ResultError string              `json:"resultError,omitempty"`
 	Artifacts   []artifactFile      `json:"artifacts"`
+	Graph       *graph              `json:"graph"`
+	GraphError  string              `json:"graphError,omitempty"`
 }
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +154,14 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 
 	detail := runDetail{runSummary: summarize(info), Artifacts: []artifactFile{}}
 	running := info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+
+	// The topology comes from the first history event for running and closed
+	// runs alike; failure degrades to graphError, independent of state/result.
+	if g, err := s.fetchGraph(ctx, workflowID, info.GetExecution().GetRunId()); err != nil {
+		detail.GraphError = err.Error()
+	} else {
+		detail.Graph = g
+	}
 
 	if running {
 		// Live state via the GetState query. A failure (worker down, replay
@@ -282,6 +294,31 @@ func (s *Server) describe(ctx context.Context, w http.ResponseWriter, workflowID
 		return nil, false
 	}
 	return resp.GetWorkflowExecutionInfo(), true
+}
+
+// fetchGraph recovers the run's config from its first history event —
+// WorkflowExecutionStarted.Input decodes to workflow.RunInput — and digests
+// it into drawable topology. Works for running and closed runs alike; the
+// caller degrades any error to runDetail.GraphError.
+func (s *Server) fetchGraph(ctx context.Context, workflowID, runID string) (*graph, error) {
+	iter := s.tc.GetWorkflowHistory(ctx, workflowID, runID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	if !iter.HasNext() {
+		return nil, errors.New("empty history")
+	}
+	event, err := iter.Next()
+	if err != nil {
+		return nil, fmt.Errorf("read first history event: %w", err)
+	}
+	attrs := event.GetWorkflowExecutionStartedEventAttributes()
+	if attrs == nil {
+		return nil, fmt.Errorf("first history event is %s, not a WorkflowExecutionStarted event", event.GetEventType())
+	}
+	var in workflow.RunInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(attrs.GetInput(), &in); err != nil {
+		return nil, fmt.Errorf("decode workflow input: %w", err)
+	}
+	g := buildGraph(in.Config)
+	return &g, nil
 }
 
 func summarize(info *workflowpb.WorkflowExecutionInfo) runSummary {
