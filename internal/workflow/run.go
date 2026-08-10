@@ -132,23 +132,23 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 		signalTimeout:   signalTimeout,
 		humanAnswerCh:   humanAnswerCh,
 
-		runAgentCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		runAgentOpts: workflow.ActivityOptions{
 			StartToCloseTimeout: 30 * time.Minute,
 			HeartbeatTimeout:    time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-		}),
-		validateCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		},
+		validateOpts: workflow.ActivityOptions{
 			StartToCloseTimeout: time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-		}),
-		worktreeCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		},
+		worktreeOpts: workflow.ActivityOptions{
 			StartToCloseTimeout: 5 * time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-		}),
-		publishCtx: workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		},
+		publishOpts: workflow.ActivityOptions{
 			StartToCloseTimeout: time.Minute,
 			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
-		}),
+		},
 	}
 
 	// 5. Loop the state machine until an outcome is reached.
@@ -171,7 +171,8 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 	// failure must not change the run's outcome: it's logged and swallowed.
 	if in.RepoPath != "" {
 		cleanupIn := activities.CleanupWorktreesInput{RepoPath: in.RepoPath, ShortRunID: r.shortRunID}
-		if err := workflow.ExecuteActivity(r.worktreeCtx, activities.CleanupWorktreesActivity, cleanupIn).Get(ctx, nil); err != nil {
+		wctx := workflow.WithActivityOptions(ctx, r.worktreeOpts)
+		if err := workflow.ExecuteActivity(wctx, activities.CleanupWorktreesActivity, cleanupIn).Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Error("cleanup worktrees failed", "runID", runID, "error", err)
 		}
 	}
@@ -206,10 +207,18 @@ type runner struct {
 	signalTimeout   time.Duration
 	humanAnswerCh   workflow.ReceiveChannel
 
-	runAgentCtx workflow.Context
-	validateCtx workflow.Context
-	worktreeCtx workflow.Context
-	publishCtx  workflow.Context
+	// Activity option bags, not pre-derived contexts. Every call site
+	// derives its own context from the CALLER's ctx
+	// (workflow.WithActivityOptions(ctx, r.runAgentOpts)). This is
+	// load-bearing for fan-out, not cosmetic: an activity future must be
+	// created and awaited on a context carrying the *current* coroutine's
+	// dispatcher state, so a coroutine cannot reuse a context derived once
+	// from the parent's. The option bag is an immutable value and is safe
+	// to share; the context is not.
+	runAgentOpts workflow.ActivityOptions
+	validateOpts workflow.ActivityOptions
+	worktreeOpts workflow.ActivityOptions
+	publishOpts  workflow.ActivityOptions
 
 	loopsTaken int // global count of loop-edge traversals for the whole run
 
@@ -356,31 +365,65 @@ func (r *runner) loop() (RunResult, error) {
 // or validation exhausted) it returns a terminal FAILED RunResult and
 // ok=false; the caller returns that result directly from Run.
 func (r *runner) runAgentWithRetries(agent string, params activities.PromptParams) (envelope config.Envelope, failResult RunResult, ok bool) {
-	agentCfg := r.in.Config.Agents[agent]
-	attempt := 0
-
 	// Prepare the agent's worktree once per agent turn, before the
 	// validation-retry loop below — retries reuse the same worktree. A
 	// disabled RepoPath keeps today's behavior exactly: Workdir stays "".
 	workdir := r.in.RepoPath
 	if r.in.RepoPath != "" {
-		prepIn := activities.PrepareWorktreeInput{
-			RepoPath:   r.in.RepoPath,
-			ShortRunID: r.shortRunID,
-			Agent:      agent,
-			BaseRef:    r.lastBranch,
+		wd, branch, fail, prepared := r.prepareWorktree(r.ctx, agent, r.lastBranch)
+		if !prepared {
+			return config.Envelope{}, fail, false
 		}
-		var prep activities.PrepareWorktreeOutput
-		if err := workflow.ExecuteActivity(r.worktreeCtx, activities.PrepareWorktreeActivity, prepIn).Get(r.ctx, &prep); err != nil {
-			return config.Envelope{}, RunResult{
-				Outcome:    OutcomeFailed,
-				FinalAgent: agent,
-				Message:    fmt.Sprintf("agent %q: PrepareWorktree activity failed: %v", agent, err),
-			}, false
-		}
-		workdir = prep.Path
-		r.lastBranch = prep.Branch
+		// The sequential path owns the recency cursor; prepareWorktree
+		// deliberately does not, so a fan-out's branch preparations leave it
+		// pointing at the common fork base.
+		workdir, r.lastBranch = wd, branch
 	}
+	return r.runAgentTurn(r.ctx, agent, workdir, params, r.addCostLive)
+}
+
+// prepareWorktree prepares agent's worktree from baseRef and returns its
+// workdir and branch. It deliberately does NOT touch r.lastBranch — callers
+// own that cursor. On activity failure it returns ok=false with the terminal
+// FAILED RunResult the caller returns from Run.
+//
+// ctx is the CALLER's workflow context: this may be invoked from the main
+// coroutine (the sequential path) and must derive its activity context from
+// whichever coroutine is current.
+func (r *runner) prepareWorktree(ctx workflow.Context, agent, baseRef string) (workdir, branch string, fail RunResult, ok bool) {
+	prepIn := activities.PrepareWorktreeInput{
+		RepoPath:   r.in.RepoPath,
+		ShortRunID: r.shortRunID,
+		Agent:      agent,
+		BaseRef:    baseRef,
+	}
+	var prep activities.PrepareWorktreeOutput
+	wctx := workflow.WithActivityOptions(ctx, r.worktreeOpts)
+	if err := workflow.ExecuteActivity(wctx, activities.PrepareWorktreeActivity, prepIn).Get(ctx, &prep); err != nil {
+		return "", "", RunResult{
+			Outcome:    OutcomeFailed,
+			FinalAgent: agent,
+			Message:    fmt.Sprintf("agent %q: PrepareWorktree activity failed: %v", agent, err),
+		}, false
+	}
+	return prep.Path, prep.Branch, RunResult{}, true
+}
+
+// runAgentTurn is the validation-retry loop for one agent turn, over an
+// already-resolved workdir. ctx is the caller's workflow context — the main
+// coroutine's on the sequential path, a branch coroutine's own during a
+// fan-out — and every activity future is created and awaited on it.
+//
+// onCost is called with each invocation's reported cost at exactly the point
+// the accumulation happens: immediately after the RunAgent activity returns,
+// for EVERY invocation including validation retries. The sequential path
+// passes r.addCostLive, which writes State straight away so a GetState query
+// landing mid-turn sees it; a branch coroutine passes its own private
+// accumulator, so the parent can fold branch costs into State in declared
+// order after the barrier.
+func (r *runner) runAgentTurn(ctx workflow.Context, agent, workdir string, params activities.PromptParams, onCost func(usd float64, known bool)) (envelope config.Envelope, failResult RunResult, ok bool) {
+	agentCfg := r.in.Config.Agents[agent]
+	attempt := 0
 
 	for {
 		as := r.state.Agents[agent]
@@ -399,7 +442,8 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 			Params:         params,
 			SessionID:      as.SessionID,
 		}
-		if err := workflow.ExecuteActivity(r.runAgentCtx, activities.RunAgentActivity, runIn).Get(r.ctx, &out); err != nil {
+		actx := workflow.WithActivityOptions(ctx, r.runAgentOpts)
+		if err := workflow.ExecuteActivity(actx, activities.RunAgentActivity, runIn).Get(ctx, &out); err != nil {
 			return config.Envelope{}, RunResult{
 				Outcome:    OutcomeFailed,
 				FinalAgent: agent,
@@ -419,14 +463,12 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 		// retries included — a retried CLI call was paid for just the same. A
 		// cost the harness did not report contributes nothing and leaves
 		// CostKnown alone, rather than being silently read as $0.
-		if out.CostKnown {
-			r.state.CostUSD += out.CostUSD
-			r.state.CostKnown = true
-		}
+		onCost(out.CostUSD, out.CostKnown)
 
 		var res activities.ValidateOutputResult
 		valIn := activities.ValidateOutputInput{RawPath: out.RawPath, ResponseSchema: agentCfg.ResponseSchema}
-		if err := workflow.ExecuteActivity(r.validateCtx, activities.ValidateOutputActivity, valIn).Get(r.ctx, &res); err != nil {
+		vctx := workflow.WithActivityOptions(ctx, r.validateOpts)
+		if err := workflow.ExecuteActivity(vctx, activities.ValidateOutputActivity, valIn).Get(ctx, &res); err != nil {
 			return config.Envelope{}, RunResult{
 				Outcome:    OutcomeFailed,
 				FinalAgent: agent,
@@ -450,7 +492,8 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 				Artifacts: res.Envelope.Artifacts,
 			}
 			var pubOut activities.PublishArtifactOutput
-			if err := workflow.ExecuteActivity(r.publishCtx, activities.PublishArtifactActivity, publishIn).Get(r.ctx, &pubOut); err != nil {
+			pctx := workflow.WithActivityOptions(ctx, r.publishOpts)
+			if err := workflow.ExecuteActivity(pctx, activities.PublishArtifactActivity, publishIn).Get(ctx, &pubOut); err != nil {
 				return config.Envelope{}, RunResult{
 					Outcome:    OutcomeFailed,
 					FinalAgent: agent,
@@ -476,6 +519,35 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 		}
 
 		params.ValidationError = strings.Join(res.Errors, "; ")
+	}
+}
+
+// costAcc is a private cost accumulator a branch coroutine folds its own
+// invocations into, off State, so the parent can add branch costs to State
+// itself in config-declared order after the barrier. Float addition is not
+// associative: folding in completion order could differ in the last bits from
+// folding in declared order, and declared order is the only one stable across
+// a replay.
+type costAcc struct {
+	USD   float64
+	Known bool
+}
+
+func (c *costAcc) add(usd float64, known bool) {
+	if known {
+		c.USD += usd
+		c.Known = true
+	}
+}
+
+// addCostLive is the sequential path's cost callback: it writes State directly,
+// at exactly the point the code accumulated cost before this callback existed,
+// so a GetState query landing between RunAgent and ValidateOutput still sees
+// the new cost.
+func (r *runner) addCostLive(usd float64, known bool) {
+	if known {
+		r.state.CostUSD += usd
+		r.state.CostKnown = true
 	}
 }
 
