@@ -40,6 +40,13 @@ func (h *Harness) Name() string { return "claude-code" }
 //
 // in req.Workdir and returns the captured stdout verbatim.
 //
+// When req.SessionID is non-empty it appends `--resume <session-id>`,
+// continuing that existing CLI session instead of starting a new one.
+// UNVERIFIED LIVE: the resume path is spec-implemented from the claude CLI
+// docs but has not yet been exercised by a dogfood run (the wrapper's
+// session_id field itself IS live-verified — see claudecode_test.go's
+// realWrapperFixture).
+//
 // --dangerously-skip-permissions is deliberate: it runs the CLI fully
 // autonomously, with none of the interactive "allow this edit / allow this
 // command" prompts Claude Code normally shows. There is no human at a
@@ -51,13 +58,17 @@ func (h *Harness) Name() string { return "claude-code" }
 // disposable per-agent git worktree (see internal/activities/worktree.go),
 // never a shared checkout or anything outside it.
 func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, error) {
+	args := []string{
+		"-p", req.Prompt,
+		"--output-format", "json",
+		"--dangerously-skip-permissions",
+	}
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
+	}
 	spec := harness.ProcessSpec{
-		Name: h.binary,
-		Args: []string{
-			"-p", req.Prompt,
-			"--output-format", "json",
-			"--dangerously-skip-permissions",
-		},
+		Name:    h.binary,
+		Args:    args,
 		Dir:     req.Workdir,
 		Env:     req.Env,
 		Timeout: req.Timeout,
