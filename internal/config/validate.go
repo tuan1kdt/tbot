@@ -32,6 +32,7 @@ func (c *Config) Validate() error {
 	}
 
 	seen := make(map[[2]string]bool, len(c.Edges))
+	fanoutOwner := make(map[string]int, len(c.Edges))
 	for i, edge := range c.Edges {
 		if edge.From != "*" {
 			if _, ok := c.Agents[edge.From]; !ok {
@@ -68,6 +69,15 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("edge[%d]: signal edges must not have to: \"human\"", i))
 			}
 		}
+
+		if len(edge.Fanout) > 0 {
+			errs = append(errs, validateFanoutEdge(c, i, edge, fanoutOwner)...)
+		}
+	}
+
+	branchAgents := fanoutBranchAgents(c)
+	if len(branchAgents) > 0 {
+		errs = append(errs, validateFanoutBranchAgents(c, branchAgents)...)
 	}
 
 	if d, err := time.ParseDuration(c.Budgets.NeedInfoTimeout); err != nil {
@@ -110,7 +120,7 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("unreachable agents: %s", strings.Join(unreachable, ", ")))
 		}
 
-		if !terminalReachable(c, reachable) {
+		if !terminalReachable(c, reachable, branchAgents) {
 			errs = append(errs, fmt.Errorf("no terminal state reachable: every reachable agent covers all statuses %s", strings.Join(KnownStatuses, ", ")))
 		}
 	}
@@ -121,7 +131,11 @@ func (c *Config) Validate() error {
 // reachableAgents performs a BFS from c.Start over c.Edges. An edge whose To
 // is "human" re-runs its From agent and reaches no new agent. A wildcard
 // edge (From == "*") applies to every agent, so its To is reachable as soon
-// as any agent is reachable.
+// as any agent is reachable. A fan-out edge additionally makes every agent
+// named in its Fanout reachable, alongside its To (the join agent) — without
+// this, every fan-out config would trip the "unreachable agents" check
+// below, since the leaf rule (validateFanoutBranchAgents) forbids any edge
+// from targeting a branch agent via To.
 func reachableAgents(c *Config) map[string]bool {
 	edgesFrom := make(map[string][]Edge, len(c.Agents))
 	for _, edge := range c.Edges {
@@ -139,25 +153,34 @@ func reachableAgents(c *Config) map[string]bool {
 			candidates = append(candidates, edgesFrom["*"]...)
 		}
 		for _, edge := range candidates {
-			if edge.To == "human" {
-				continue
-			}
-			if !visited[edge.To] {
+			if edge.To != "human" && !visited[edge.To] {
 				visited[edge.To] = true
 				queue = append(queue, edge.To)
+			}
+			for _, m := range edge.Fanout {
+				if !visited[m] {
+					visited[m] = true
+					queue = append(queue, m)
+				}
 			}
 		}
 	}
 	return visited
 }
 
-// terminalReachable reports whether at least one reachable agent leaves at
-// least one of KnownStatuses uncovered by an edge (exact or wildcard). If
-// every reachable agent covers all five statuses, no status can ever
-// terminate the run and terminalReachable returns false.
-func terminalReachable(c *Config, reachable map[string]bool) bool {
+// terminalReachable reports whether at least one reachable, non-branch agent
+// leaves at least one of KnownStatuses uncovered by an edge (exact or
+// wildcard). If every such agent covers all five statuses, no status can
+// ever terminate the run and terminalReachable returns false.
+//
+// Branch agents are skipped: their statuses are never edge-resolved (the
+// leaf rule guarantees no edge has From == a branch agent), so a branch
+// agent with no outgoing edges would otherwise trivially satisfy "some
+// status is uncovered" without the run ever being able to terminate through
+// it — letting an otherwise-closed cycle validate.
+func terminalReachable(c *Config, reachable map[string]bool, branchAgents map[string]bool) bool {
 	for name := range c.Agents {
-		if !reachable[name] {
+		if !reachable[name] || branchAgents[name] {
 			continue
 		}
 		for _, status := range KnownStatuses {
@@ -167,6 +190,105 @@ func terminalReachable(c *Config, reachable map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// fanoutBranchAgents returns the set of every agent named in any edge's
+// Fanout list, across the whole config.
+func fanoutBranchAgents(c *Config) map[string]bool {
+	branchAgents := make(map[string]bool)
+	for _, edge := range c.Edges {
+		for _, m := range edge.Fanout {
+			branchAgents[m] = true
+		}
+	}
+	return branchAgents
+}
+
+// validateFanoutEdge applies the §6.3 rules that govern one fan-out edge
+// (edges[i], which has already been checked to have len(Fanout) > 0):
+// members must be defined agents, not "human", not duplicated, not the
+// edge's own from/to agent, and at least 2 of them; the edge itself must not
+// set loop or signal, or target "human". fanoutOwner tracks, across the
+// whole config, which edge index first claimed each branch agent — an agent
+// may fan out from at most one edge (rule 11), because its worktree branch
+// identity would otherwise be reused under two different fork bases.
+func validateFanoutEdge(c *Config, i int, edge Edge, fanoutOwner map[string]int) []error {
+	var errs []error
+
+	if edge.Loop {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not set loop", i))
+	}
+	if edge.Signal != "" {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not set signal", i))
+	}
+	if edge.To == "human" {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not have to: \"human\"", i))
+	}
+	if len(edge.Fanout) < 2 {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout: must have at least 2 agents, got %d", i, len(edge.Fanout)))
+	}
+
+	seenMembers := make(map[string]bool, len(edge.Fanout))
+	for _, m := range edge.Fanout {
+		if m == "human" {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: must not contain %q", i, "human"))
+			continue
+		}
+		if _, ok := c.Agents[m]; !ok {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: undefined agent %q", i, m))
+		}
+		if seenMembers[m] {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: duplicate agent %q", i, m))
+		}
+		seenMembers[m] = true
+		if m == edge.To {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: must not contain the join target %q", i, m))
+		}
+		if m == edge.From {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: must not contain the from agent %q", i, m))
+		}
+		if owner, ok := fanoutOwner[m]; ok && owner != i {
+			errs = append(errs, fmt.Errorf("edge[%d]: fanout: agent %q also fans out from edge[%d]", i, m, owner))
+		} else if !ok {
+			fanoutOwner[m] = i
+		}
+	}
+
+	return errs
+}
+
+// validateFanoutBranchAgents applies the leaf rule (§6.3 rule 10) to every
+// agent named in any edge's Fanout: a branch agent must not be the config's
+// start agent, must not be the To of any edge (a branch is never itself a
+// join), and must not be the non-wildcard From of any edge (a branch's
+// status is never edge-resolved). This single rule statically forbids
+// nested fan-out, a loop or human/signal pause inside a branch, and a branch
+// reachable by two paths, so resolveEdge in internal/workflow never needs to
+// special-case a branch agent at runtime.
+func validateFanoutBranchAgents(c *Config, branchAgents map[string]bool) []error {
+	var errs []error
+
+	names := make([]string, 0, len(branchAgents))
+	for name := range branchAgents {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, b := range names {
+		if b == c.Start {
+			errs = append(errs, fmt.Errorf("fanout: branch agent %q must not be the start agent", b))
+		}
+		for j, e := range c.Edges {
+			if e.To == b {
+				errs = append(errs, fmt.Errorf("edge[%d]: fanout: branch agent %q must not be the to of an edge", j, b))
+			}
+			if e.From == b && e.From != "*" {
+				errs = append(errs, fmt.Errorf("edge[%d]: fanout: branch agent %q must not be the from of an edge", j, b))
+			}
+		}
+	}
+
+	return errs
 }
 
 // statusCovered reports whether some edge (exact from=agent, or wildcard

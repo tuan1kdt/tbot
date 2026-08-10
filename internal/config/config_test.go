@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,6 +306,171 @@ func TestLoad_SchemaFailures(t *testing.T) {
 				t.Errorf("Load error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestLoad_AllExamples walks every *.json file under examples/ (skipping
+// *.mock.json, which are harness mock scripts, not configs) and checks it
+// loads and validates unchanged. This is the backward-compatibility guard
+// docs/specs/fanout-edges.md §9 Milestone A requires: adding the fanout
+// vocabulary must not disturb any config written before it existed.
+func TestLoad_AllExamples(t *testing.T) {
+	const examplesDir = "../../examples"
+
+	var paths []string
+	err := filepath.WalkDir(examplesDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(path, ".mock.json") {
+			return nil
+		}
+		if strings.HasSuffix(path, ".json") {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir(%q): %v", examplesDir, err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no example configs found under %s", examplesDir)
+	}
+
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			if _, err := Load(path); err != nil {
+				t.Errorf("Load(%q) returned error: %v", path, err)
+			}
+		})
+	}
+}
+
+// TestLoad_FanoutExample exercises Load against examples/fanout.json and
+// checks the fan-out edge's fields survive parsing and path resolution.
+func TestLoad_FanoutExample(t *testing.T) {
+	const exampleRel = "../../examples/fanout.json"
+
+	cfg, err := Load(exampleRel)
+	if err != nil {
+		t.Fatalf("Load(%q) returned error: %v", exampleRel, err)
+	}
+
+	if cfg.Start != "coder" {
+		t.Errorf("Start = %q, want %q", cfg.Start, "coder")
+	}
+
+	var fanoutEdge *Edge
+	for i := range cfg.Edges {
+		if len(cfg.Edges[i].Fanout) > 0 {
+			fanoutEdge = &cfg.Edges[i]
+			break
+		}
+	}
+	if fanoutEdge == nil {
+		t.Fatal("no fan-out edge found in examples/fanout.json")
+	}
+	wantFanout := []string{"linter", "tester"}
+	if !slicesEqual(fanoutEdge.Fanout, wantFanout) {
+		t.Errorf("Fanout = %v, want %v", fanoutEdge.Fanout, wantFanout)
+	}
+	if fanoutEdge.To != "reviewer" {
+		t.Errorf("fan-out edge To = %q, want %q", fanoutEdge.To, "reviewer")
+	}
+
+	for _, name := range []string{"linter", "tester", "reviewer"} {
+		agent, ok := cfg.Agents[name]
+		if !ok {
+			t.Fatalf("agents[%s] missing", name)
+		}
+		if !filepath.IsAbs(agent.PromptTemplate) {
+			t.Errorf("%s.PromptTemplate = %q, want absolute path", name, agent.PromptTemplate)
+		}
+		if !filepath.IsAbs(agent.ResponseSchema) {
+			t.Errorf("%s.ResponseSchema = %q, want absolute path", name, agent.ResponseSchema)
+		}
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestLoad_FanoutWildcardHumanNeedInfoWarning pins §6.3 rule 14: a config
+// with both a fan-out edge and a wildcard NEED_INFO->human edge loads
+// successfully (the combination is valid, not an error) but Load logs a
+// warning that the wildcard edge does not govern fan-out branch agents.
+// examples/fanout.json is exactly this combination.
+func TestLoad_FanoutWildcardHumanNeedInfoWarning(t *testing.T) {
+	var buf bytes.Buffer
+	origOutput := log.Writer()
+	origFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(origOutput)
+		log.SetFlags(origFlags)
+	}()
+
+	const exampleRel = "../../examples/fanout.json"
+	if _, err := Load(exampleRel); err != nil {
+		t.Fatalf("Load(%q) returned error: %v", exampleRel, err)
+	}
+
+	got := buf.String()
+	for _, want := range []string{"fan-out", "wildcard", "NEED_INFO", "does not govern"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Load warning output = %q, want substring %q", got, want)
+		}
+	}
+}
+
+// TestLoad_FanoutWithoutWildcardHumanEdgeLogsNothing checks the warning is
+// specific to the combination: a fan-out config with no wildcard
+// NEED_INFO->human edge logs nothing.
+func TestLoad_FanoutWithoutWildcardHumanEdgeLogsNothing(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder":    {"harness": "mock", "prompt_template": "a", "response_schema": "b"},
+			"linter":   {"harness": "mock", "prompt_template": "c", "response_schema": "d"},
+			"tester":   {"harness": "mock", "prompt_template": "e", "response_schema": "f"},
+			"reviewer": {"harness": "mock", "prompt_template": "g", "response_schema": "h"}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "fanout": ["linter", "tester"], "to": "reviewer"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m"
+		}
+	}`)
+
+	var buf bytes.Buffer
+	origOutput := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOutput)
+
+	if _, err := Load(cfgPath); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := buf.String(); got != "" {
+		t.Errorf("Load logged %q, want no output", got)
 	}
 }
 

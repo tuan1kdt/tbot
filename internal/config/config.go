@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -38,12 +39,19 @@ type Agent struct {
 // before invoking To; Signal parks the workflow until the named external
 // Temporal signal arrives.
 type Edge struct {
-	From   string `json:"from"`
-	On     string `json:"on"`
-	To     string `json:"to"`
-	Loop   bool   `json:"loop,omitempty"`
-	Wait   string `json:"wait,omitempty"`   // Go duration, e.g. "2m"
-	Signal string `json:"signal,omitempty"` // Temporal signal name, e.g. "pr-approved"
+	From string `json:"from"`
+	On   string `json:"on"`
+	To   string `json:"to"`
+	// Fanout, when non-empty, makes this a fan-out edge: every agent named
+	// here runs concurrently from a common base ref for exactly one turn,
+	// and only when all of them have finished does To run as the join
+	// agent, seeing every branch's result. Empty (the default, and the
+	// shape of every edge written before this field existed) means an
+	// ordinary edge.
+	Fanout []string `json:"fanout,omitempty"`
+	Loop   bool     `json:"loop,omitempty"`
+	Wait   string   `json:"wait,omitempty"`   // Go duration, e.g. "2m"
+	Signal string   `json:"signal,omitempty"` // Temporal signal name, e.g. "pr-approved"
 }
 
 // Budgets bounds retries and wait times for a workflow run.
@@ -102,6 +110,8 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 
+	warnFanoutWildcardHumanNeedInfo(path, &cfg)
+
 	absDir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, fmt.Errorf("config: resolve directory of %s: %w", path, err)
@@ -113,6 +123,30 @@ func Load(path string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// warnFanoutWildcardHumanNeedInfo logs (not fails) when cfg has both a
+// fan-out edge and a wildcard {"from": "*", "on": "NEED_INFO", "to": "human"}
+// edge: that wildcard edge does not govern fan-out branch agents, since a
+// branch's status is never edge-resolved (see docs/specs/fanout-edges.md
+// §4.3/§6.3 rule 14). A branch's NEED_INFO escalates the run instead. This
+// combination is not invalid — the shipped fanout example uses it on purpose
+// — so it is a warning, not a Validate() error.
+func warnFanoutWildcardHumanNeedInfo(path string, cfg *Config) {
+	hasFanout := false
+	hasWildcardHumanNeedInfo := false
+	for _, e := range cfg.Edges {
+		if len(e.Fanout) > 0 {
+			hasFanout = true
+		}
+		if e.From == "*" && e.On == StatusNeedInfo && e.To == "human" {
+			hasWildcardHumanNeedInfo = true
+		}
+	}
+	if hasFanout && hasWildcardHumanNeedInfo {
+		log.Printf("config: %s: has a fan-out edge and a wildcard NEED_INFO->human edge; "+
+			"the wildcard edge does not govern fan-out branch agents, a branch's NEED_INFO escalates the run instead", path)
+	}
 }
 
 // resolvePath resolves p to an absolute path relative to baseDir. An

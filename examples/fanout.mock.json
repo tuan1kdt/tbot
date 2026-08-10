@@ -1,0 +1,18 @@
+{
+  "coder": [
+    { "envelope": { "status": "COMPLETED", "message": "Implemented fizzbuzz in main.go" } },
+    { "envelope": { "status": "COMPLETED", "message": "Fixed the multiples-of-15 case" } }
+  ],
+  "linter": [
+    { "envelope": { "status": "TESTED", "message": "gofmt and go vet are clean" } },
+    { "envelope": { "status": "TESTED", "message": "still clean after the fix" } }
+  ],
+  "tester": [
+    { "envelope": { "status": "BUG_DETECTED", "message": "fizzbuzz(15) returned \"Fizz\", expected \"FizzBuzz\"" }, "delay_ms": 4000 },
+    { "envelope": { "status": "TESTED", "message": "All 12 cases pass" } }
+  ],
+  "reviewer": [
+    { "envelope": { "status": "BUG_DETECTED", "message": "linter is clean but the tester found a real defect; fix the multiples-of-15 case" } },
+    { "envelope": { "status": "TESTED", "message": "both branches clean, approving" } }
+  ]
+}

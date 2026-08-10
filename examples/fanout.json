@@ -1,0 +1,20 @@
+{
+  "version": "1",
+  "start": "coder",
+  "agents": {
+    "coder":    { "harness": "mock", "prompt_template": "prompts/coder.md",    "response_schema": "../schemas/responses/coder.json" },
+    "linter":   { "harness": "mock", "prompt_template": "prompts/linter.md",   "response_schema": "../schemas/responses/tester.json" },
+    "tester":   { "harness": "mock", "prompt_template": "prompts/tester.md",   "response_schema": "../schemas/responses/tester.json" },
+    "reviewer": { "harness": "mock", "prompt_template": "prompts/reviewer.md", "response_schema": "../schemas/responses/tester.json" }
+  },
+  "edges": [
+    { "from": "coder",    "on": "COMPLETED",    "fanout": ["linter", "tester"], "to": "reviewer" },
+    { "from": "reviewer", "on": "BUG_DETECTED", "to": "coder", "loop": true },
+    { "from": "*",        "on": "NEED_INFO",    "to": "human" }
+  ],
+  "budgets": {
+    "critic_loop_max": 5,
+    "validation_retry_max": 3,
+    "need_info_timeout": "30m"
+  }
+}
