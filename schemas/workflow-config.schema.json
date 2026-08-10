@@ -83,6 +83,10 @@
         },
         "signal_timeout": {
           "type": "string"
+        },
+        "cost_max_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0
         }
       }
     }

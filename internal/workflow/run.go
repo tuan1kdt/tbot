@@ -64,6 +64,15 @@ type RunResult struct {
 	FinalStatus string
 	Message     string
 	Artifacts   []config.ArtifactRef
+
+	// The run's accounted spend, present on every outcome and mirroring the
+	// State fields of the same names. Duplicated onto the result on purpose:
+	// the UI reads State only for running workflows and RunResult only for
+	// closed ones, so anything missing here vanishes the moment a run
+	// finishes. CostKnown false means no harness reported a cost — never a
+	// real $0.
+	CostUSD   float64
+	CostKnown bool
 }
 
 // Run interprets in.Config as a state machine: it invokes agents through
@@ -148,6 +157,13 @@ func Run(ctx workflow.Context, in RunInput) (RunResult, error) {
 		return RunResult{}, err
 	}
 
+	// Attach the run's accounted spend once, here, rather than at each of
+	// loop's terminal returns: state is the accumulator every one of them
+	// leaves behind, so a single assignment covers all four outcomes and
+	// cannot drift out of sync with a newly added return.
+	result.CostUSD = state.CostUSD
+	result.CostKnown = state.CostKnown
+
 	// 6. Every terminal outcome cleans up this run's worktrees, when
 	// worktrees are in play at all (in.RepoPath != ""). r.loop only ever
 	// returns once one of COMPLETED/FAILED/BUDGET_EXHAUSTED/ESCALATED has
@@ -230,6 +246,28 @@ func (r *runner) loop() (RunResult, error) {
 				FinalAgent:  agent,
 				FinalStatus: envelope.Status,
 				Message:     envelope.Message,
+				Artifacts:   envelope.Artifacts,
+			}, nil
+		}
+
+		// An edge exists, so there is a next turn to stop: enforce the cost
+		// budget. This sits deliberately AFTER the terminal-status return
+		// above — gating earlier would relabel a run that had naturally
+		// finished as BUDGET_EXHAUSTED and discard its artifacts.
+		//
+		// Enforcement is inherently post-hoc: cost is only known once the CLI
+		// has been paid for, so the budget stops the next turn and overshoots
+		// by at most one agent turn (validation_retry_max + 1 invocations,
+		// since the gate sits outside the validation-retry loop). The
+		// CostKnown guard is arithmetically redundant — an unknown cost sums
+		// as 0 — and kept because it states the rule: the budget fires only on
+		// cost a harness actually reported, never on an absent one read as $0.
+		if limit := r.in.Config.Budgets.CostMaxUSD; limit > 0 && r.state.CostKnown && r.state.CostUSD >= limit {
+			return RunResult{
+				Outcome:     OutcomeBudgetExhausted,
+				FinalAgent:  agent,
+				FinalStatus: envelope.Status,
+				Message:     fmt.Sprintf("cost budget exhausted: $%.4f accounted >= budgets.cost_max_usd $%.4f", r.state.CostUSD, limit),
 				Artifacts:   envelope.Artifacts,
 			}, nil
 		}
@@ -373,6 +411,17 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 			as = r.state.Agents[agent]
 			as.SessionID = out.SessionID
 			r.state.Agents[agent] = as
+		}
+
+		// Accumulate this invocation's cost. Deterministic by construction: out
+		// is an activity result Temporal records once and replays verbatim, and
+		// this is plain arithmetic. It runs for EVERY RunAgent call, validation
+		// retries included — a retried CLI call was paid for just the same. A
+		// cost the harness did not report contributes nothing and leaves
+		// CostKnown alone, rather than being silently read as $0.
+		if out.CostKnown {
+			r.state.CostUSD += out.CostUSD
+			r.state.CostKnown = true
 		}
 
 		var res activities.ValidateOutputResult

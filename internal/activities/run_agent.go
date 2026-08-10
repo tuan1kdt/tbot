@@ -55,6 +55,13 @@ type RunAgentOutput struct {
 	// and threads it back in as RunAgentInput.SessionID on that agent's
 	// next invocation, so the agent converses in one session per run.
 	SessionID string
+	// CostUSD is the USD cost the harness reported for this invocation on its
+	// output wrapper, and CostKnown whether it reported one at all. Only
+	// claude-code does; cursor, codex and mock report nothing, and so does a
+	// history recorded before these fields existed (they decode as 0/false).
+	// An absent cost is never a real $0 — see internal/extract.CostUSD.
+	CostUSD   float64
+	CostKnown bool
 }
 
 // RunAgent renders in.PromptTemplate with in.Params, invokes the named
@@ -105,7 +112,12 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 	if err != nil {
 		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", err)
 	}
-	return RunAgentOutput{RawPath: rawPath, SessionID: extract.SessionID(raw)}, nil
+	// Both extractors are total functions over arbitrary bytes: unreadable
+	// telemetry yields the zero value, never an error. That is deliberate — an
+	// activity error here would trip the retry policy and re-invoke the paid
+	// CLI over a malformed wrapper the harness already got paid for.
+	cost, costKnown := extract.CostUSD(raw)
+	return RunAgentOutput{RawPath: rawPath, SessionID: extract.SessionID(raw), CostUSD: cost, CostKnown: costKnown}, nil
 }
 
 // renderPrompt reads and parses the template at path and executes it with

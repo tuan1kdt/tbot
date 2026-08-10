@@ -1297,3 +1297,368 @@ func TestRun_ValidationRetryResumesSession(t *testing.T) {
 		t.Errorf("retry ValidationError = %q, want %q", calls[1].Params.ValidationError, "missing status")
 	}
 }
+
+// costScript maps a RawPath (see rawPath) to the USD cost a test wants the
+// RunAgent mock to report for that invocation, exactly as script does for
+// ValidateOutput. A RawPath missing from the script reports no cost at all —
+// the cursor/mock case, where the harness reports nothing.
+type costScript map[string]float64
+
+// costRunAgent returns a RunAgent mock implementation that records every
+// input it sees (guarded by mu) and reports the scripted cost for the
+// (agent, invocation) it was called with.
+func costRunAgent(mu *sync.Mutex, calls *[]activities.RunAgentInput, cs costScript) func(context.Context, activities.RunAgentInput) (activities.RunAgentOutput, error) {
+	return func(_ context.Context, in activities.RunAgentInput) (activities.RunAgentOutput, error) {
+		mu.Lock()
+		*calls = append(*calls, in)
+		mu.Unlock()
+		cost, known := cs[rawPath(in.AgentName, in.Invocation)]
+		return activities.RunAgentOutput{
+			RawPath:   rawPath(in.AgentName, in.Invocation),
+			SessionID: "sess-" + in.AgentName,
+			CostUSD:   cost,
+			CostKnown: known,
+		}, nil
+	}
+}
+
+// wantCost asserts an accounted cost equals want, comparing the USD figure
+// within a float epsilon (a sum of decimal costs is not exactly
+// representable in binary floating point).
+func wantCost(t *testing.T, label string, gotUSD float64, gotKnown bool, wantUSD float64, wantKnown bool) {
+	t.Helper()
+	if gotKnown != wantKnown {
+		t.Fatalf("%s known = %v, want %v", label, gotKnown, wantKnown)
+	}
+	if diff := gotUSD - wantUSD; diff > 1e-9 || diff < -1e-9 {
+		t.Fatalf("%s = %v, want %v", label, gotUSD, wantUSD)
+	}
+}
+
+// TestRun_CostAccumulatesAcrossCriticLoop asserts every invocation's reported
+// cost lands in the run total over four agent turns of a BUG_DETECTED critic
+// loop, and that the total reaches RunResult (the only place the numbers
+// survive once the run closes).
+func TestRun_CostAccumulatesAcrossCriticLoop(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0):  0.01,
+		rawPath("tester", 0): 0.02,
+		rawPath("coder", 1):  0.04,
+		rawPath("tester", 1): 0.08,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "bug"}},
+		rawPath("coder", 1):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v2"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	state := mustGetState(t, env)
+	wantCost(t, "State.CostUSD", state.CostUSD, state.CostKnown, 0.15, true)
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 0.15, true)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 4 {
+		t.Fatalf("RunAgent call count = %d, want 4", len(calls))
+	}
+}
+
+// TestRun_CostAccumulatesAcrossValidationRetries asserts the accumulator runs
+// on EVERY RunAgent result, including the invocations whose output failed
+// schema validation: those CLI calls were paid for too.
+func TestRun_CostAccumulatesAcrossValidationRetries(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0): 0.25,
+		rawPath("coder", 1): 0.25,
+		rawPath("coder", 2): 0.25,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: false, Errors: []string{"missing field status"}},
+		rawPath("coder", 1): {Valid: false, Errors: []string{"missing field message"}},
+		rawPath("coder", 2): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+
+	state := mustGetState(t, env)
+	wantCost(t, "State.CostUSD", state.CostUSD, state.CostKnown, 0.75, true)
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 0.75, true)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("RunAgent call count = %d, want 3 (2 validation retries)", len(calls))
+	}
+}
+
+// TestRun_CostBudgetExhaustedMidRun asserts budgets.cost_max_usd ends the run
+// BUDGET_EXHAUSTED once accounted cost reaches the limit, that the message
+// names both numbers, and that the paid-for artifacts of the last turn
+// survive.
+func TestRun_CostBudgetExhaustedMidRun(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m", CostMaxUSD: 1.0},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0):  0.6,
+		rawPath("tester", 0): 0.6,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{
+			Status:    config.StatusBugDetected,
+			Message:   "bug",
+			Artifacts: []config.ArtifactRef{{Type: "report", Ref: "bugs.md"}},
+		}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeBudgetExhausted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusBugDetected {
+		t.Fatalf("result = %+v, want Outcome=BUDGET_EXHAUSTED FinalAgent=tester FinalStatus=BUG_DETECTED", result)
+	}
+	if !strings.Contains(result.Message, "cost budget exhausted") {
+		t.Fatalf("Message = %q, want it to say the cost budget was exhausted", result.Message)
+	}
+	if !strings.Contains(result.Message, "1.2000") || !strings.Contains(result.Message, "1.0000") {
+		t.Fatalf("Message = %q, want it to name the accounted cost (1.2000) and the limit (1.0000)", result.Message)
+	}
+	if len(result.Artifacts) != 1 || result.Artifacts[0].Ref != "bugs.md" {
+		t.Fatalf("Artifacts = %+v, want the last envelope's paid-for artifacts", result.Artifacts)
+	}
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 1.2, true)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2 (the gate must stop the next turn)", len(calls))
+	}
+}
+
+// TestRun_CostBudgetNotTrippedWhenNoCostReported is the mock/cursor case: a
+// harness reporting nothing at all must neither trip the budget nor crash.
+// Absent cost stays unknown, on the closed run's result as well as on the live
+// State — never collapsed into a real 0, which is what would make the cap look
+// enforceable over a harness it cannot see.
+func TestRun_CostBudgetNotTrippedWhenNoCostReported(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m", CostMaxUSD: 0.01},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	// recordingRunAgent reports no cost at all — 0 with CostKnown false,
+	// exactly what the mock and cursor harnesses produce.
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester (an unreported cost can never trip the budget)", result)
+	}
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 0, false)
+
+	state := mustGetState(t, env)
+	wantCost(t, "State.CostUSD", state.CostUSD, state.CostKnown, 0, false)
+}
+
+// TestRun_NoCostBudgetNeverTrips pins the disabled case: cost_max_usd unset
+// (the Go zero value, and every shipped config) must behave exactly as before
+// the budget existed, however much the run reports spending.
+func TestRun_NoCostBudgetNeverTrips(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0):  999,
+		rawPath("tester", 0): 999,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusTested {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester FinalStatus=TESTED (no cost budget configured)", result)
+	}
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 1998, true)
+}
+
+// TestRun_CostBudgetDoesNotFireOnTerminalStatus pins the load-bearing gate
+// placement: the check sits AFTER resolveEdge, so a turn whose status has no
+// outgoing edge still ends on its own natural outcome. Gating earlier would
+// relabel a finished run BUDGET_EXHAUSTED and drop its artifacts.
+func TestRun_CostBudgetDoesNotFireOnTerminalStatus(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m", CostMaxUSD: 1.0},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0): 5.0,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{
+			Status:    config.StatusCompleted,
+			Message:   "done",
+			Artifacts: []config.ArtifactRef{{Type: "diff", Ref: "patch.diff"}},
+		}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.Message != "done" {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED Message=done (a terminal status has no next turn to stop)", result)
+	}
+	if len(result.Artifacts) != 1 {
+		t.Fatalf("Artifacts = %+v, want the completed run's artifacts", result.Artifacts)
+	}
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 5.0, true)
+}
+
+// TestRun_GetStateReportsCostMidRun asserts the accounting is visible to a
+// GetState query while the run is still open — the UI reads State for running
+// workflows, so numbers that only appear in RunResult would be invisible
+// exactly while a user still has time to intervene.
+func TestRun_GetStateReportsCostMidRun(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusNeedInfo, To: "human"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "10m", CostMaxUSD: 50},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	// The first turn reports no cost; the second reports one.
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 1): 2.5,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusNeedInfo, Message: "which db?"}},
+		rawPath("coder", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.RegisterDelayedCallback(func() {
+		st := mustGetState(t, env)
+		if st.Phase != "waiting_human" {
+			t.Errorf("Phase = %q, want waiting_human", st.Phase)
+		}
+		if st.CostKnown {
+			t.Errorf("mid-run State.CostKnown = true, want false (the first turn reported no cost)")
+		}
+		env.SignalWorkflow(workflow.HumanAnswerSignal, "use postgres")
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("Outcome = %s, want COMPLETED", result.Outcome)
+	}
+	// Only the second turn reported a cost, so the total is that turn's alone:
+	// the unpriced first turn contributed nothing rather than a fabricated $0.
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 2.5, true)
+}

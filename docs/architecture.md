@@ -41,7 +41,9 @@ flowchart TD
   layer-1 JSON Schema (syntactic shape), then layer-2 semantic checks in
   `Validate()` (edges reference real agents, `start` is reachable, every
   reachable agent terminates, `need_info_timeout` is a valid positive
-  duration).
+  duration, `cost_max_usd` is not negative). Optional keys express "disabled"
+  by being absent: `cost_max_usd` has `exclusiveMinimum: 0` in layer 1, so a
+  config that writes the key must give it a positive value.
 - **`internal/workflow`** — `Run` decides which agent runs next and what to
   feed it. It performs **no I/O of its own**: every side effect is an activity
   invoked by name via the string constants `internal/activities` exports
@@ -63,11 +65,12 @@ flowchart TD
   test, so the two can't drift. Mock registration stays in `cmd/worker`,
   conditioned on `$TBOT_MOCK_SCRIPT` (worker-startup policy, not canonical
   construction).
-- **`internal/extract`** — only unwraps whatever shape a CLI's stdout came in
+- **`internal/extract`** — unwraps whatever shape a CLI's stdout came in
   (bare JSON, markdown-fenced, or a wrapper object with the envelope buried in
-  a string field) down to the envelope object. No dependencies beyond the
-  stdlib; deliberately separate from `activities` so it stays reusable and
-  unit-testable in isolation.
+  a string field) down to the envelope object, and reads the wrapper-level
+  telemetry that sits *outside* the envelope: `SessionID` and `CostUSD` (see
+  "Cost accounting"). No dependencies beyond the stdlib; deliberately separate
+  from `activities` so it stays reusable and unit-testable in isolation.
 
 ## The state machine
 
@@ -88,6 +91,7 @@ flowchart TD
     TERM -- yes --> FAILED
     TERM -- no --> DONE([COMPLETED])
     EDGE -- "loop edge, critic_loop_max exhausted" --> BUD([BUDGET_EXHAUSTED])
+    EDGE -- "accounted cost ≥ cost_max_usd" --> BUD
     EDGE -- "To == next agent" --> PREP
     EDGE -- "To == #quot;human#quot;" --> HUMAN[park: phase = waiting_human]
     HUMAN -- "human-answer signal wins" --> ANSWER["re-invoke pausing agent with<br/>PromptParams.HumanAnswer"]
@@ -108,8 +112,28 @@ back to the same agent via a `loop: true` edge) or leave one edge-less,
 making it terminal for that agent.
 
 **The four outcomes** are `COMPLETED`, `FAILED`, `BUDGET_EXHAUSTED`, and
-`ESCALATED`, produced exactly as the diagram shows. `BUDGET_EXHAUSTED`
-carries whatever status triggered the last loop traversal.
+`ESCALATED`, produced exactly as the diagram shows. There are still exactly
+four — adding a cost budget deliberately reused `BUDGET_EXHAUSTED` rather
+than minting a fifth, so the UI's status colour map and every existing
+consumer kept working — but `BUDGET_EXHAUSTED` now has **two causes**, told
+apart by `RunResult.Message`:
+
+| Cause | `Message` | `Artifacts` |
+|---|---|---|
+| `critic_loop_max` exhausted on a `loop: true` edge | empty | dropped |
+| accounted USD reached `budgets.cost_max_usd` | `cost budget exhausted: $… accounted >= budgets.cost_max_usd $…` | the last envelope's, carried through |
+
+Either way the result carries whatever status the last turn emitted. The
+inconsistency between the two rows is known and deliberate: the loop path was
+left byte-identical because existing tests pin its behaviour down, while the
+cost path keeps the artifacts of work that was already paid for.
+
+**Both budget checks run only when an edge matched.** They sit after
+`resolveEdge`, past the terminal-status return — a turn whose status is
+terminal has no *next* turn to stop, and gating before that point would
+relabel a run that had naturally finished as `BUDGET_EXHAUSTED` and throw
+away its artifacts. For the cost budget this also means enforcement is
+inherently post-hoc; see "Cost accounting".
 
 **The human pause** is special-cased in the interpreter, not resolved like a
 normal transition — a Temporal timer races the signal channel via
@@ -185,6 +209,105 @@ The cost row is the reason this section exists: Temporal retrying a
 accepted cost of Temporal's crash-recovery guarantees applied to a workflow
 that wraps paid CLIs — rare in practice (it only fires on genuine activity
 failures, not per invocation), but not zero.
+
+The two mechanisms also differ in whether their spend is *visible*.
+Validation retries are ordinary invocations, so every one of them is
+accounted (the accumulator sits inside the validation-retry loop). Temporal
+activity retries are not: only the successful attempt's stdout becomes the
+recorded `RunAgentOutput`, so up to two paid attempts per invocation are
+never seen by the accumulator. Accounted cost therefore
+structurally understates real spend, and no amount of parsing fixes that —
+the failed attempts' output was never recorded.
+
+## Cost accounting
+
+`claude-code` reports a USD figure for each invocation on its output wrapper;
+`cursor`, the `codex` stub and `mock` report none. tbot sums what is reported,
+exposes it, and can stop a run that has spent too much. It is not a pricing
+engine: there is no price table, no token→dollar conversion, no per-model
+breakdown, no token budget, and no new activity. Token counts are deliberately
+not accounted at all — nothing could enforce them (the buckets do not mean the
+same thing across harnesses: `claude-code`'s `input_tokens` was 8–30 on real
+runs, counting uncached prompt tokens only, while `cursor`'s `inputTokens` was
+54,921–101,024 for the whole prompt volume), so recording them would have been
+four numbers per agent that no decision reads.
+
+**Status: spec-implemented, UNVERIFIED LIVE.** The wrapper shape the number is
+read from is verified against real recorded output in this repo's `artifacts/`
+directory; everything built on top of it is covered by unit and `testsuite`
+tests only, and USD cost covers `claude-code` and nothing else. Read the
+accounting entries under "Known gaps" before trusting a number this produces.
+
+**Where the number comes from.** `extract.CostUSD` reads the top-level
+`total_cost_usd` of the *outermost* balanced JSON object in the raw CLI output
+— the same provenance as `extract.SessionID`, and deliberately not
+`extract.Object`, which unwraps the wrapper and returns the envelope, the one
+object that never carries telemetry. Cost is something the CLI process reports
+around the model's answer, not a field the model authored, and reading only the
+outer object is what stops an agent from inventing its own cost inside the
+envelope.
+
+It never returns an error: a missing, wrongly typed or unparseable cost yields
+`(0, false)`, because a CLI changing its telemetry keys must not be able to
+fail the paid `RunAgent` activity or trip its `MaximumAttempts: 3` retry — the
+same tolerance philosophy as `PublishArtifact`'s `Skipped`.
+
+**"Unknown" is not "zero".** The `bool` beside every cost exists because "the
+harness reported nothing" and "the harness reported zero" are different facts,
+and only one of them may be shown to a user, or compared against a budget, as a
+number. An absent cost is never read as a real `$0.00` — that would make the
+cost budget silently unenforceable while appearing to work. A plain
+`float64`+`bool` pair rather than a `*float64` keeps workflow code free of nil
+checks (a nil dereference in workflow code is a panic Temporal retries forever)
+and makes the JSON payload self-describing (`"CostKnown": false`) rather than an
+ambiguous `null` the UI would have to tell apart from absent.
+
+**Accumulation** happens in `runner.runAgentWithRetries`, in the same block
+that already adopts `out.SessionID` right after the `RunAgent` activity's
+`.Get` — the canonical "consume an activity result as plain data" point.
+Temporal records that payload once and replays it verbatim, and the
+accumulation is plain arithmetic, so the running sum replays identically. It
+runs for **every** invocation, validation retries included, into `State.CostUSD`
+(with `State.CostKnown`); an invocation that reported no cost contributes
+nothing and leaves `CostKnown` alone. There is no per-agent breakdown and no
+count of the unpriced invocations: the cap reads the run total, and no other
+decision reads a cost at all.
+
+**Enforcement** is `budgets.cost_max_usd`, checked in `runner.loop` after
+`resolveEdge` matched an edge (see "The state machine"). It fires only on cost
+a harness actually reported:
+
+```go
+if limit := r.in.Config.Budgets.CostMaxUSD; limit > 0 && r.state.CostKnown && r.state.CostUSD >= limit {
+```
+
+The `CostKnown` guard is arithmetically redundant — an unknown cost sums as 0
+— and kept because it states the rule. Consequences, stated rather than
+buried:
+
+- Cost is known only *after* the CLI has been paid for, so the budget stops
+  the next turn, never the current one. The gate sits outside the
+  validation-retry loop, so a single agent turn can overshoot by up to
+  `validation_retry_max + 1` invocations. Deliberate: one exit path, and
+  `validation_retry_max` is already small.
+- **`cursor` runs are not cost-capped at all**, nor are `codex` or `mock`
+  runs. A mixed run is capped only over its `claude-code` turns. See "Known
+  gaps".
+
+**Exposure** is two fields and no more: `State.CostUSD` and `State.CostKnown`
+in the `GetState` query for a running run, and the same pair on `RunResult` for
+a closed one. The duplication is the point — the UI reads `State` only for
+running workflows and `RunResult` only for closed ones, so anything missing
+from the result vanishes the moment a run finishes. The configured cap is
+deliberately *not* echoed back on either: it is already in the config the
+caller passed in, and the `BUDGET_EXHAUSTED` message names both the accounted
+cost and the limit. Both fields are add-only and untagged, so histories
+recorded before the feature replay with zeroes and `CostKnown` false — a
+pre-feature run's accounted cost is legitimately unknown. The UI's JSON API
+serves them verbatim (no new server code was needed), and the run-detail page
+renders one cost line from them — the same function for the live panel and the
+closed-run panel, so the two cannot drift. Unknown renders as `unknown`, never
+as `0`. The starter's end-of-run summary does **not** print it.
 
 ## Determinism rules
 
@@ -320,6 +443,15 @@ worker continues without the UI. `state`/`result` in the JSON are the
 adding json tags to those types would change Temporal's payload encoding
 for already-recorded histories.
 
+Because `state`/`result` are marshaled verbatim, the cost fields added by
+"Cost accounting" reach the browser with no new server code. The detail page
+reads them off the Go-cased keys, rendering `unknown` — never `0`, never
+`undefined` — whenever `CostKnown` is false or the run predates the fields.
+The `internal/ui` tests cover the JSON that reaches the page and nothing
+beyond it: this repo has no JavaScript test runtime, so the cost line's
+rendering is untested, and it has not been watched in a browser during a real
+priced run either.
+
 Verified live (2026-08-10, mock harness): run list, run detail for running
 and completed runs, the `NEED_INFO` answer form resuming a paused run
 end-to-end, and artifact listing/viewing. Not yet exercised through the UI:
@@ -394,5 +526,67 @@ to see — the UI dies with the worker that hosts it).
 - **No fallback when a session vanishes mid-run**: the harness errors, the
   activity errors, Temporal retries three times, and the run ends `FAILED`.
 - **Session context grows over a long critic loop**, raising per-turn cost
-  as the conversation accumulates. Bounded only indirectly, by
+  as the conversation accumulates. `budgets.cost_max_usd` now bounds the
+  resulting spend directly — but only over harnesses that report a cost, so
+  for a `cursor` run the bound is still only the indirect one,
   `critic_loop_max`.
+- **USD cost comes only from `claude-code`.** It reports `total_cost_usd` on
+  its wrapper; `cursor` reports no cost field of any kind in the JSON output
+  shape tbot invokes. This was checked, not assumed: across this repo's `artifacts/`
+  directory, all 6 real `claude-code` invocations carry a top-level
+  `total_cost_usd` (observed $0.81–$1.98 per invocation), and all 4 real
+  `cursor` invocations have no occurrence of the substring "cost" anywhere in
+  the output. **A cost budget therefore does
+  not constrain a `cursor`-only run at all** — `cost_max_usd` can never fire
+  on it, and the run proceeds to completion regardless of spend. `codex` and
+  `mock` report nothing either. A mixed run is capped only over its
+  `claude-code` turns, and **nothing at runtime says how much of the run the
+  figure covers** — `CostKnown` distinguishes "something was reported" from
+  "nothing was", but there is no count of the invocations that reported
+  nothing, so the config's harness list is the only place to read the hole
+  off. The deliberate alternative — a per-harness price table — was rejected
+  because it would make the budget *look* like it covered `cursor` using
+  numbers tbot invented from prices that go stale silently.
+- **Token counts are not accounted at all.** Both real harnesses report them,
+  but nothing could enforce them — the buckets are not comparable across
+  harnesses (`claude-code`'s `input_tokens` was 8–30 on real runs, counting
+  uncached prompt tokens only, while `cursor`'s `inputTokens` was
+  54,921–101,024 for the whole prompt volume) — so they are deliberately not
+  parsed, stored or displayed. "How many tokens did this run use?" is a
+  question tbot cannot answer; read the raw artifacts for that.
+- **Cost accounting and the `cost_max_usd` gate are spec-implemented and
+  UNVERIFIED LIVE.** What *is* verified against real recorded output is the
+  wrapper shape the number is parsed from — the extract-layer fixtures are
+  trimmed copies of the `artifacts/` files described above, both the compact
+  and the pretty-printed `claude-code` variants. Everything downstream —
+  accumulation, the gate, the query/result fields — is covered by
+  unit and Temporal `testsuite` tests only: no live run has ever been made with
+  `cost_max_usd` set, so a real capped `claude-code` run is unobserved, and the
+  `cursor` path has no cost field to verify at all. The `mock` harness reports
+  no cost (its `{result, session_id}` wrapper was left alone on purpose), so
+  there is no `make worker-mock` end-to-end demo of the cost budget either;
+  adding an optional cost to the mock script's `Step` is the follow-up that
+  would make live-ish verification possible. The run-detail page's cost line
+  is weaker still: the Go tests cover only the JSON served to the browser, and
+  the page's JavaScript has no test runtime in this repo, so its rendering of
+  that JSON is **untested** and has only been read, never executed against a
+  priced run.
+- **Accounted cost understates real spend.** Only the successful attempt's
+  stdout becomes the recorded `RunAgentOutput`, so the spend of the up-to-two
+  failed attempts of a Temporal activity retry never reaches the accumulator.
+  Structural, not fixable inside the current design. See "The two retry
+  mechanisms".
+- **A CLI renaming `total_cost_usd` silently disables the cap.** Under the
+  "unreadable telemetry reports nothing" rule the run keeps going with cost
+  unknown, and the only visible signal is a run that reports `CostKnown` false
+  where it used to report a figure.
+- **`claude-code`'s `modelUsage` map is ignored**, so there is no per-model
+  breakdown. Its per-model `costUSD` values sum exactly to the top-level
+  `total_cost_usd` on every observed artifact, making it redundant — but that
+  equality is verified only at n=1 model, and a multi-model `modelUsage` is
+  entirely unobserved here.
+- **The accounted cost is a float sum.** `State.CostUSD` accumulates
+  `float64` values, so a sum of decimal costs is not exactly representable
+  (0.6 + 0.6 marshals as `1.2000000000000002`). The budget message formats to
+  4 decimal places; any other consumer should format rather than print it
+  raw.

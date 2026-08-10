@@ -52,6 +52,12 @@ type Budgets struct {
 	ValidationRetryMax int    `json:"validation_retry_max"`
 	NeedInfoTimeout    string `json:"need_info_timeout"`
 	SignalTimeout      string `json:"signal_timeout,omitempty"` // Go duration; required iff any edge has Signal
+	// CostMaxUSD ends a run BUDGET_EXHAUSTED once accounted USD reaches it.
+	// 0/absent = disabled. Enforceable only over harnesses that report a cost
+	// (claude-code today): a cursor-, codex- or mock-only run reports no cost
+	// and is therefore never capped. See docs/architecture.md, "Cost
+	// accounting".
+	CostMaxUSD float64 `json:"cost_max_usd,omitempty"`
 }
 
 // KnownHarnesses are the harness names a worker's registry must provide.

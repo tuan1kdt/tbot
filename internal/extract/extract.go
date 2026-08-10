@@ -168,6 +168,40 @@ func firstBalancedObject(text string) (string, error) {
 	return "", errors.New("extract: unbalanced JSON object (no matching closing brace)")
 }
 
+// CostUSD returns the USD cost a harness reported for one invocation on the
+// outermost balanced JSON object in raw — claude-code's top-level
+// total_cost_usd — and whether it reported one at all.
+//
+// Like SessionID, and unlike Object, it never recurses into a string-valued
+// "result" wrapper: cost is telemetry the CLI process emits on the wrapper,
+// not a field the model authored inside the envelope. (Object would in fact
+// always miss it — it deliberately discards the wrapper and returns the
+// envelope.) cursor, codex and mock report no cost field of any kind, so for
+// them ok is always false.
+//
+// The second return is the whole point: "the harness reported nothing" and
+// "the harness reported zero" are different facts, and only one of them may
+// be shown to a user, or compared against a budget, as a number.
+//
+// It never fails. A missing, unreadable or wrongly typed cost yields
+// (0, false), because an unparseable wrapper must not be able to fail the
+// paid RunAgent activity or trip its retry policy.
+func CostUSD(raw string) (float64, bool) {
+	objText, err := firstBalancedObject(stripFence(raw))
+	if err != nil {
+		return 0, false
+	}
+	var w struct {
+		// A pointer so an absent key is distinguishable from a reported 0;
+		// it never escapes this function.
+		TotalCostUSD *float64 `json:"total_cost_usd"`
+	}
+	if err := json.Unmarshal([]byte(objText), &w); err != nil || w.TotalCostUSD == nil {
+		return 0, false
+	}
+	return *w.TotalCostUSD, true
+}
+
 // SessionID returns the top-level "session_id" string of the first
 // balanced JSON object in raw, or "" when there is no such object, the key
 // is absent, or its value is not a string. It looks only at the outermost

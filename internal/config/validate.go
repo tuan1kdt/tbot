@@ -88,6 +88,14 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	// cost_max_usd is optional: 0 (absent, or a struct-literal Budgets{})
+	// means the cost budget is disabled, so only a negative limit is a
+	// violation here. Layer-1 is stricter — it rejects a written 0 — because
+	// "disabled" is expressed by omitting the key, not by writing zero.
+	if c.Budgets.CostMaxUSD < 0 {
+		errs = append(errs, fmt.Errorf("budgets.cost_max_usd: must be > 0 when set, got %v", c.Budgets.CostMaxUSD))
+	}
+
 	if startValid {
 		reachable := reachableAgents(c)
 

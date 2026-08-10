@@ -110,6 +110,21 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
   }
   function fmtTime(t){ return t ? t.replace('T',' ').replace('Z','') + ' UTC' : '—'; }
 
+  // costLine renders a run's accounted spend. It takes the whole State or the
+  // whole RunResult: both carry the same Go-cased keys, and using one function
+  // for both is what stops a closed run from showing a different line than a
+  // running one.
+  //
+  // It never prints a number a harness did not report. "The harness reported
+  // nothing" and "the harness reported zero" are different facts, so an
+  // unreported cost is spelled out as the word "unknown" rather than rendered
+  // as $0.00. The read is guarded: a run recorded before these fields existed
+  // carries neither of them.
+  function costLine(a){
+    a = a || {};
+    return a.CostKnown ? '$' + a.CostUSD.toFixed(4) + ' accounted' : 'unknown — no harness reported a cost';
+  }
+
   var conn = document.getElementById('conn');
   var views = { list: document.getElementById('view-list'), detail: document.getElementById('view-detail') };
   var currentWf = null;   // workflow ID when on the detail view
@@ -464,6 +479,9 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       row('current agent', st.CurrentAgent || '—');
       if (st.WaitingSignal) row('waiting signal', st.WaitingSignal);
       row('loop budget left', String(st.BudgetRemaining));
+      // Cost lives next to the loop budget: both answer "how much of what I
+      // allowed has this run used?".
+      row('cost', costLine(st));
       Object.keys(st.Loops || {}).sort().forEach(function(edge){
         row('loop ' + edge, String(st.Loops[edge]) + ' traversals');
       });
@@ -515,6 +533,10 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       row2('outcome', pill(r.Outcome));
       row2('final agent', r.FinalAgent || '—');
       row2('final status', r.FinalStatus || '—');
+      // The same line as the live panel, off RunResult's own copy of the
+      // numbers: State is only queryable while a run is open, so without this
+      // the cost would vanish the moment the run finished.
+      row2('cost', costLine(r));
       resPanel.appendChild(kv2);
       if (r.Message) resPanel.appendChild(el('pre', null, r.Message));
       (r.Artifacts || []).forEach(function(a){

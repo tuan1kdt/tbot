@@ -399,3 +399,83 @@ func TestRunAgent_NoSessionIDInOutputYieldsEmpty(t *testing.T) {
 		t.Errorf("out.SessionID = %q, want empty for a session-less harness", out.SessionID)
 	}
 }
+
+// rawHarness returns a fixed stdout string verbatim, so a test can hand
+// RunAgent an exact real-world wrapper shape without a scripted mock (which
+// builds its own {result, session_id} wrapper and cannot emit a cost).
+type rawHarness struct {
+	name string
+	raw  string
+}
+
+func (h *rawHarness) Name() string { return h.name }
+
+func (h *rawHarness) Run(_ context.Context, _ harness.RunRequest) (string, error) {
+	return h.raw, nil
+}
+
+// runAgentWithRaw runs RunAgent against a harness whose stdout is exactly
+// raw, and returns the decoded output.
+func runAgentWithRaw(t *testing.T, raw string) activities.RunAgentOutput {
+	t.Helper()
+
+	tmplPath := writeTemplate(t, t.TempDir(), "prompt.md", "Task: {{.Task}}")
+	reg := harness.NewRegistry()
+	if err := reg.Register(&rawHarness{name: "raw", raw: raw}); err != nil {
+		t.Fatalf("register harness: %v", err)
+	}
+	a := activities.New(reg, t.TempDir())
+	env := newTestEnv(t)
+	env.RegisterActivity(a.RunAgent)
+
+	val, err := env.ExecuteActivity(a.RunAgent, activities.RunAgentInput{
+		RunID: "run-1", AgentName: "coder", Harness: "raw",
+		PromptTemplate: tmplPath, Params: activities.PromptParams{Task: "do it"},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteActivity: %v", err)
+	}
+	var out activities.RunAgentOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	return out
+}
+
+// TestRunAgent_SurfacesCost checks the two things this activity is
+// responsible for: it puts the cost the harness reported on its output, and it
+// treats telemetry it cannot read as "nothing reported" instead of an error —
+// an activity error here would trip the RetryPolicy and re-invoke the paid CLI.
+// The parse itself (every wrapper shape, both real harnesses, malformed and
+// mistyped costs) is covered where it lives, in internal/extract.
+func TestRunAgent_SurfacesCost(t *testing.T) {
+	tests := []struct {
+		name      string
+		raw       string
+		want      float64
+		wantKnown bool
+	}{
+		{
+			name:      "wrapper reports a cost",
+			raw:       `{"result":"{\"status\":\"COMPLETED\",\"message\":\"done\"}","session_id":"s1","total_cost_usd":1.92}`,
+			want:      1.92,
+			wantKnown: true,
+		},
+		{
+			name: "unreadable output reports nothing and is not an error",
+			raw:  "harness printed a warning and nothing else",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := runAgentWithRaw(t, tt.raw) // fails the test if the activity errored
+			if out.CostUSD != tt.want || out.CostKnown != tt.wantKnown {
+				t.Errorf("out cost = (%v, %v), want (%v, %v)", out.CostUSD, out.CostKnown, tt.want, tt.wantKnown)
+			}
+			if out.RawPath == "" {
+				t.Error("out.RawPath is empty: the raw file must still be written")
+			}
+		})
+	}
+}

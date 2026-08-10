@@ -768,3 +768,137 @@ func TestRunDetail_GraphFailureDegrades(t *testing.T) {
 		})
 	}
 }
+
+// accountingJSON mirrors the wire shape of the cost fields on both
+// workflow.State and workflow.RunResult: Go-cased keys, because those types
+// are marshalled verbatim (no json tags, on purpose).
+type accountingJSON struct {
+	CostUSD   float64
+	CostKnown bool
+}
+
+func TestRunDetail_RunningStateCarriesCost(t *testing.T) {
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil)), nil
+		},
+		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
+			return fakeEncodedValue{state: workflow.State{
+				CurrentAgent: "tester",
+				Phase:        "running",
+				Agents: map[string]workflow.AgentState{
+					"coder":  {LastStatus: "COMPLETED", Invocations: 1},
+					"tester": {LastStatus: "BUG_DETECTED", Invocations: 1},
+				},
+				BudgetRemaining: 2,
+				CostUSD:         0.25,
+				CostKnown:       true,
+			}}, nil
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+
+	var resp struct {
+		State *accountingJSON `json:"state"`
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.State == nil {
+		t.Fatalf("state is null; body: %s", rec.Body.String())
+	}
+	want := accountingJSON{CostUSD: 0.25, CostKnown: true}
+	if *resp.State != want {
+		t.Errorf("state accounting = %+v, want %+v", *resp.State, want)
+	}
+}
+
+// TestRunDetail_ClosedResultCarriesCost is the regression fence for the whole
+// point of duplicating the cost onto RunResult: a closed run is read from
+// RunResult alone, so a cost missing from there would vanish from the page the
+// moment the run finished.
+func TestRunDetail_ClosedResultCarriesCost(t *testing.T) {
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	closed := start.Add(5 * time.Minute)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, start, &closed)), nil
+		},
+		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
+			return fakeWorkflowRun{result: workflow.RunResult{
+				Outcome: "COMPLETED", FinalAgent: "tester", FinalStatus: "TESTED",
+				CostUSD: 0.81, CostKnown: true,
+			}}
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+
+	var resp struct {
+		Result *struct {
+			Outcome string
+			accountingJSON
+		} `json:"result"`
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.Result == nil {
+		t.Fatalf("result is null; body: %s", rec.Body.String())
+	}
+	want := accountingJSON{CostUSD: 0.81, CostKnown: true}
+	if resp.Result.accountingJSON != want {
+		t.Errorf("result accounting = %+v, want %+v (a closed run must not lose the cost)", resp.Result.accountingJSON, want)
+	}
+}
+
+func TestRunDetail_CostAbsentOnPreFeatureRun(t *testing.T) {
+	// A run recorded before the accounting existed decodes with zero values:
+	// CostKnown false. The wire form must still be explicit so the page can
+	// render "unknown" instead of a fabricated $0.00.
+	start := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	closed := start.Add(time.Minute)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, start, &closed)), nil
+		},
+		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
+			return fakeWorkflowRun{result: workflow.RunResult{Outcome: "COMPLETED", FinalAgent: "tester", FinalStatus: "TESTED"}}
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+
+	var resp struct {
+		Result *accountingJSON `json:"result"`
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.Result == nil {
+		t.Fatalf("result is null; body: %s", rec.Body.String())
+	}
+	if *resp.Result != (accountingJSON{}) {
+		t.Errorf("result accounting = %+v, want all zero with CostKnown false", *resp.Result)
+	}
+	if !strings.Contains(rec.Body.String(), `"CostKnown":false`) {
+		t.Errorf("body is missing \"CostKnown\":false; the page could not tell absent from zero.\nbody: %s", rec.Body.String())
+	}
+}

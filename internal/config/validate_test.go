@@ -209,6 +209,27 @@ func TestValidate(t *testing.T) {
 			wantSubstr: []string{"signal_timeout", "must be > 0"},
 		},
 		{
+			name: "cost_max_usd omitted is valid",
+			mutate: func(c *Config) {
+				c.Budgets.CostMaxUSD = 0
+			},
+			wantValid: true,
+		},
+		{
+			name: "cost_max_usd positive is valid",
+			mutate: func(c *Config) {
+				c.Budgets.CostMaxUSD = 12.5
+			},
+			wantValid: true,
+		},
+		{
+			name: "cost_max_usd negative is rejected",
+			mutate: func(c *Config) {
+				c.Budgets.CostMaxUSD = -1
+			},
+			wantSubstr: []string{"budgets.cost_max_usd", "must be > 0 when set"},
+		},
+		{
 			name: "aggregates distinct violations",
 			mutate: func(c *Config) {
 				a := c.Agents["coder"]

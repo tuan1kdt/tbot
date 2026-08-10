@@ -27,6 +27,15 @@ type State struct {
 	Loops           map[string]int // "tester->coder" -> traversals
 	BudgetRemaining int
 	Outcome         string
+
+	// CostUSD is the run's accounted spend: the sum of the USD costs the
+	// harnesses themselves reported, over every invocation of every agent.
+	// CostKnown is false until at least one of them reported a cost at all,
+	// and it is what tells "nothing was reported" apart from "$0 was
+	// reported" — an unreported cost is never a real $0. Both are zero for
+	// runs recorded before these fields existed.
+	CostUSD   float64
+	CostKnown bool
 }
 
 // snapshot returns a copy of s safe to hand to a query caller. Both maps

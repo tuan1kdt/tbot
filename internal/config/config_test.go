@@ -143,6 +143,69 @@ func TestLoad_WaitAndSignalFields(t *testing.T) {
 	}
 }
 
+// TestLoad_CostMaxUSDField checks that a config setting the optional
+// budgets.cost_max_usd passes the layer-1 JSON Schema (which keeps
+// additionalProperties: false on budgets) and reaches the parsed Config.
+func TestLoad_CostMaxUSDField(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "human"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m",
+			"cost_max_usd": 12.5
+		}
+	}`)
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Budgets.CostMaxUSD; got != 12.5 {
+		t.Errorf("Budgets.CostMaxUSD = %v, want %v", got, 12.5)
+	}
+}
+
+// TestLoad_CostMaxUSDOmitted pins the backward-compatibility rule: a config
+// that never mentions cost_max_usd still loads, and the field is the zero
+// value (meaning: cost budget disabled).
+func TestLoad_CostMaxUSDOmitted(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "human"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m"
+		}
+	}`)
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Budgets.CostMaxUSD; got != 0 {
+		t.Errorf("Budgets.CostMaxUSD = %v, want 0 (disabled)", got)
+	}
+}
+
 // TestLoad_SchemaFailures checks that layer-1 (JSON Schema) violations
 // surface as errors from Load.
 func TestLoad_SchemaFailures(t *testing.T) {
@@ -194,6 +257,36 @@ func TestLoad_SchemaFailures(t *testing.T) {
 				"budgets": {"critic_loop_max": "five", "validation_retry_max": 1, "need_info_timeout": "1m"}
 			}`,
 			wantErr: "critic_loop_max",
+		},
+		{
+			name: "cost_max_usd wrong type",
+			json: `{
+				"version": "1",
+				"start": "coder",
+				"agents": {
+					"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+				},
+				"edges": [
+					{"from": "coder", "on": "COMPLETED", "to": "human"}
+				],
+				"budgets": {"critic_loop_max": 1, "validation_retry_max": 1, "need_info_timeout": "1m", "cost_max_usd": "12.5"}
+			}`,
+			wantErr: "cost_max_usd",
+		},
+		{
+			name: "cost_max_usd zero is rejected by the schema",
+			json: `{
+				"version": "1",
+				"start": "coder",
+				"agents": {
+					"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b"}
+				},
+				"edges": [
+					{"from": "coder", "on": "COMPLETED", "to": "human"}
+				],
+				"budgets": {"critic_loop_max": 1, "validation_retry_max": 1, "need_info_timeout": "1m", "cost_max_usd": 0}
+			}`,
+			wantErr: "cost_max_usd",
 		},
 	}
 

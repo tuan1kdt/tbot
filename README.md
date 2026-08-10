@@ -30,7 +30,12 @@ pause/resume/escalate cycle.
 
 **What doesn't (yet):** the **`codex`** harness is a registered stub only:
 `config.KnownHarnesses` lists it and a config naming it loads fine, but
-running it always returns "not implemented".
+running it always returns "not implemented". Cost accounting and the
+`budgets.cost_max_usd` cap (see "Budgets" below) are implemented and
+unit-tested but **never exercised against a live CLI**, they cover USD cost
+for `claude-code` only, and the starter's end-of-run summary does not print
+the figure — it is visible in the `GetState` query, the final `RunResult`, and
+the web UI's run-detail page.
 
 ## Prerequisites
 
@@ -118,6 +123,122 @@ confirmation. That is only acceptable because each agent invocation runs
 inside its own disposable per-agent git worktree (from Task 8), never a
 shared checkout or anything outside it.
 
+## Budgets
+
+A config's `budgets` block bounds how long a run may go on, how many times it
+may retry, and how much it may spend. Every key is validated twice before a
+workflow starts (layer-1 JSON Schema, then `config.Validate`):
+
+| Key | Type | Required? | What it bounds |
+|---|---|---|---|
+| `critic_loop_max` | integer | yes | traversals of `loop: true` edges; exhausting it ends the run `BUDGET_EXHAUSTED` |
+| `validation_retry_max` | integer | yes | re-invocations of one agent after an unusable/invalid response; exceeding it ends the run `FAILED` |
+| `need_info_timeout` | Go duration | yes | how long a run parked on `"human"` waits for an answer before ending `ESCALATED` |
+| `signal_timeout` | Go duration | required if an edge sets `signal` | how long a run parked on an external signal waits before ending `ESCALATED` |
+| `cost_max_usd` | number, must be > 0 when written | no | accounted USD spend; reaching it ends the run `BUDGET_EXHAUSTED` |
+
+### `budgets.cost_max_usd`
+
+Set it to stop a run that has cost too much:
+
+```json
+"budgets": {
+  "critic_loop_max": 3,
+  "validation_retry_max": 2,
+  "need_info_timeout": "30m",
+  "cost_max_usd": 5.0
+}
+```
+
+Omit the key to disable the cap. Writing `"cost_max_usd": 0` is rejected by
+the schema — "disabled" is expressed by leaving the key out, not by writing a
+zero that would read as a $0 limit. No shipped example config sets it.
+
+**Accounted cost is only what a harness itself reported.** tbot reads the USD
+figure a CLI prints on its own output wrapper (`total_cost_usd`). It never
+converts tokens to dollars, has no price table, and has no per-model breakdown
+— so a harness that reports no cost contributes nothing to the total, and an
+absent cost is never read as a real `$0.00`.
+
+That has a consequence worth stating plainly, because it decides whether this
+budget protects you at all:
+
+- **`claude-code` reports a USD cost** (`total_cost_usd` on its output
+  wrapper), so its turns are capped.
+- **`cursor` reports no cost field of any kind.** A cursor-only run with
+  `cost_max_usd` set **runs to completion regardless of spend** — the cap
+  cannot fire. The same is true of `codex` and `mock`.
+- **A mixed run is capped only over its `claude-code` turns.** A
+  coder=`cursor` / tester=`claude-code` config trips the budget on the
+  tester's spend alone; the coder's spend is invisible to it.
+
+Nothing at runtime tells you *how much* of a mixed run's spend went
+unaccounted: tbot reports the total it knows about and whether anything was
+reported at all (`CostKnown`), not a per-invocation tally of what wasn't. Read
+the list of harnesses in the config to know how much of the run the figure can
+possibly cover.
+
+**Enforcement is post-hoc.** Cost is only known after a CLI has already been
+paid for, so the cap stops the *next* agent turn, never the one in flight.
+Because the check sits outside the validation-retry loop, a single agent turn
+can overshoot by up to `validation_retry_max + 1` invocations. Accounted cost
+also understates real spend structurally: when Temporal retries a `RunAgent`
+activity (`MaximumAttempts: 3`, infrastructure failures only), only the
+successful attempt's output is recorded, so the failed attempts are paid for
+and unaccounted.
+
+**`BUDGET_EXHAUSTED` now has two causes** — `critic_loop_max` and
+`cost_max_usd`. They are told apart by `RunResult.Message`: the cost path
+fills it in (`cost budget exhausted: $… accounted >= budgets.cost_max_usd
+$…`) and carries the last envelope's artifacts; the loop path leaves the
+message empty.
+
+### Token counts are not tracked
+
+Both real harnesses report token counts; tbot deliberately ignores them. The
+buckets are not comparable between harnesses — on real recorded runs
+`claude-code`'s `input_tokens` counted only uncached prompt tokens (8–30) while
+`cursor`'s `inputTokens` counted the whole prompt volume (54,921–101,024) — so
+there is no token budget, and no honest single number to display. "How many
+tokens did this run use?" is a question tbot does not answer; read the raw
+artifacts for that.
+
+The `mock` harness reports no cost either, so a `make worker-mock` run
+legitimately shows cost as *unknown* — not as zero — and there is no mock demo
+of the cost cap.
+
+### Where to see the number
+
+- `temporal workflow query -w <id> --type GetState` while the run is open:
+  `CostUSD` and `CostKnown`.
+- The final `RunResult` (what the starter blocks on) carries the same two on
+  every outcome — that is what keeps the figure from vanishing when a run
+  closes. The starter prints the outcome and message but **not** the cost.
+- The web UI's run-detail page: one cost line in the live-state panel and the
+  same line in the closed-run result panel. A cost no harness reported shows
+  as `unknown`, never `0`.
+
+### What is verified, and what isn't
+
+- **Verified against real recorded output:** the wrapper shape the figure is
+  read from. Across this repo's own `artifacts/` directory, all 6 real
+  `claude-code` invocations carry a top-level `total_cost_usd` ($0.81–$1.98
+  each), and all 4 real `cursor` invocations have — confirmed by byte-level
+  grep — no occurrence of "cost" anywhere in the output. The parser's test
+  fixtures are trimmed copies of two of those files (prose in `result`
+  shortened, every cost key verbatim), covering both the compact and the
+  pretty-printed `claude-code` layout.
+- **Not verified live:** everything downstream of that — accumulation, the
+  `cost_max_usd` gate, the query/result fields, the UI row. All of it is
+  covered by unit and Temporal `testsuite` tests only. No live run has ever
+  been made with a cost budget set, so the numbers a real capped
+  `claude-code` run produces are unobserved, and the cursor path has no cost
+  field to verify in the first place.
+- **Not tested at all:** the browser-side rendering of the cost line. The Go
+  tests cover the JSON the page is served; the page's own JavaScript has no
+  test runtime here, so what it draws from that JSON has only ever been
+  checked by reading it.
+
 ## Quickstart
 
 The example run uses the scripted mock harness, so no real agent CLI or API
@@ -165,9 +286,11 @@ inspect live state:
 temporal workflow query -w <printed-workflow-id> --type GetState
 ```
 
-This returns the current agent, phase, per-agent invocation counts, and loop
-counters — useful for watching the coder/tester critic loop progress before
-it completes.
+This returns the current agent, phase, per-agent invocation counts, loop
+counters, and the run's accounted spend (`CostUSD`, `CostKnown` — see
+"Budgets") — useful for watching the coder/tester critic loop progress before
+it completes. Under the mock harness the cost is 0 with `CostKnown` false,
+which means *unknown*, not zero.
 
 **Where artifacts land:** each agent invocation's raw output is written to
 `artifacts/<temporal-run-id>/<agent>-<invocation>.raw.json` (the directory
