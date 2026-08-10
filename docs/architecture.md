@@ -135,9 +135,16 @@ sequenceDiagram
 ```
 
 The re-invoked agent is always the one that emitted the pausing status (never
-the wildcard edge's literal `"*"` `From`), and it is not resumed
-"mid-thought" — there is no mid-thought; it's a fresh CLI invocation with the
-answer added to its prompt.
+the wildcard edge's literal `"*"` `From`). It is re-invoked as a fresh CLI
+*process* either way, but what that process does with the answer depends on
+whether the harness reports sessions (see "Per-agent sessions" below): for
+session-reporting harnesses the process resumes the agent's existing CLI
+session (`--resume <session_id>`) and receives the answer as a short
+follow-up message, with the prompt template skipped — this is
+UNVERIFIED LIVE for the two real harnesses, exercised only via the mock
+harness so far. For session-less harnesses there is no session to resume, so
+the old behavior holds: a fresh prompt render with the answer injected via
+`PromptParams.HumanAnswer`.
 
 ## Per-agent sessions
 
@@ -171,7 +178,7 @@ answer added to its prompt.
 | Triggers on | extraction failure or JSON Schema violation in the agent's output | infrastructure failures: worker crash mid-activity, gRPC blip, disk hiccup |
 | Feedback | schema errors fed back to the same agent via `PromptParams.ValidationError` | none — blind re-execution |
 | Bound | `budgets.validation_retry_max`; exceeding it ends the run `FAILED` | 3 attempts |
-| Cost | each retry is a fresh agent invocation | **re-invokes the underlying CLI — a paid API call** |
+| Cost | each retry is a fresh agent invocation (for session-reporting harnesses this resumes the same CLI session, with the error delivered as a follow-up message instead of a fresh prompt render — see "Per-agent sessions") | **re-invokes the underlying CLI — a paid API call** |
 
 The cost row is the reason this section exists: Temporal retrying a
 `RunAgent` activity re-runs `claude`/`cursor-agent` from scratch. That is an

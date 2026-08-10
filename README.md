@@ -213,9 +213,15 @@ go run ./cmd/signal -w <id> -answer "start at 1"
 Both deliver the answer via the `workflow.HumanAnswerSignal` ("human-answer")
 signal.
 
-**What happens next:** the agent that asked is not resumed mid-thought — it
-gets a fresh invocation (its next `-<invocation>.raw.json`) whose prompt has
-the answer injected via `Params.HumanAnswer`. That invocation's envelope
+**What happens next:** the agent that asked gets a fresh CLI invocation (its
+next `-<invocation>.raw.json`) either way, but what that invocation does
+depends on the harness. If the harness reports sessions, the invocation
+resumes the agent's existing CLI session (`--resume <session_id>`) with the
+answer delivered as a short follow-up message and the prompt template
+skipped — unverified live for the real harnesses (`claude-code`, `cursor`),
+exercised only via the mock harness so far. If the harness reports no
+session, it's a fresh prompt render with the answer injected via
+`Params.HumanAnswer`, as before. Either way, that invocation's envelope
 routes normally from there.
 
 **The timeout:** if no answer arrives within `budgets.need_info_timeout`
