@@ -135,9 +135,40 @@ sequenceDiagram
 ```
 
 The re-invoked agent is always the one that emitted the pausing status (never
-the wildcard edge's literal `"*"` `From`), and it is not resumed
-"mid-thought" — there is no mid-thought; it's a fresh CLI invocation with the
-answer added to its prompt.
+the wildcard edge's literal `"*"` `From`). It is re-invoked as a fresh CLI
+*process* either way, but what that process does with the answer depends on
+whether the harness reports sessions (see "Per-agent sessions" below): for
+session-reporting harnesses the process resumes the agent's existing CLI
+session (`--resume <session_id>`) and receives the answer as a short
+follow-up message, with the prompt template skipped — this is
+UNVERIFIED LIVE for the two real harnesses, exercised only via the mock
+harness so far. For session-less harnesses there is no session to resume, so
+the old behavior holds: a fresh prompt render with the answer injected via
+`PromptParams.HumanAnswer`.
+
+## Per-agent sessions
+
+- Each agent converses in one CLI session per run: the first invocation
+  creates it, every later invocation resumes it (`--resume <session_id>`)
+  with a short hardcoded follow-up message built in the `RunAgent` activity
+  (`followupMessage` in `internal/activities/run_agent.go`) instead of
+  re-rendering the prompt template — `ValidationError` wins if set, then
+  `HumanAnswer`, then `Feedback`/`SignalPayload`; the original task is never
+  repeated.
+- Session mode self-activates when the harness's raw output carries a
+  top-level `session_id`; harnesses that report none keep the original
+  stateless behavior (fresh invocation every turn). There is no config knob
+  for this.
+- The ID flows only as activity data, never recomputed: `extract.SessionID`
+  → `RunAgentOutput.SessionID` → `State.Agents[agent].SessionID` → the next
+  `RunAgentInput.SessionID` for that agent. This is deterministic under
+  replay like everything else in `internal/workflow`. The workflow always
+  adopts the latest non-empty reported ID.
+- Resume only works because `PrepareWorktree` already keeps each agent's
+  workdir path stable across every turn within a run — CLI sessions are
+  scoped to the directory they were created in, so an unstable workdir
+  would silently break resume. That property existed before sessions did;
+  it's now load-bearing.
 
 ## The two retry mechanisms — don't confuse them
 
@@ -147,7 +178,7 @@ answer added to its prompt.
 | Triggers on | extraction failure or JSON Schema violation in the agent's output | infrastructure failures: worker crash mid-activity, gRPC blip, disk hiccup |
 | Feedback | schema errors fed back to the same agent via `PromptParams.ValidationError` | none — blind re-execution |
 | Bound | `budgets.validation_retry_max`; exceeding it ends the run `FAILED` | 3 attempts |
-| Cost | each retry is a fresh agent invocation | **re-invokes the underlying CLI — a paid API call** |
+| Cost | each retry is a fresh agent invocation (for session-reporting harnesses this resumes the same CLI session, with the error delivered as a follow-up message instead of a fresh prompt render — see "Per-agent sessions") | **re-invokes the underlying CLI — a paid API call** |
 
 The cost row is the reason this section exists: Temporal retrying a
 `RunAgent` activity re-runs `claude`/`cursor-agent` from scratch. That is an
@@ -346,3 +377,22 @@ to see — the UI dies with the worker that hosts it).
   `ActivityTaskCompleted` per already-finished activity plus one for the
   in-flight activity — resumed by the new worker, not re-run. See the
   README's crash-resume demo for the reproduction.
+- **Session resume is spec-implemented but unverified for both real
+  harnesses**, until a live dogfood run exercises a `NEED_INFO` or
+  critic-loop turn. The wrapper's top-level `session_id` presence is
+  verified for both `claude-code` and `cursor`; what `--resume` actually
+  does at runtime is not — and for `cursor`, only the flag's *spelling* was
+  confirmed (via `cursor-agent --help`), not its behavior, doubly
+  unverified.
+- **Session files live on the worker's disk.** Resume assumes the CLI's
+  session state is still there when the follow-up turn runs — effectively
+  single-worker (or a shared CLI state directory across workers). A
+  resumed turn that lands on a different worker fails loudly.
+- **A Temporal activity retry can deliver the same follow-up message twice
+  into a session** (the CLI sees it once per attempt, not once per
+  logical turn). Accepted trade-off — `MaximumAttempts: 3` is kept as-is.
+- **No fallback when a session vanishes mid-run**: the harness errors, the
+  activity errors, Temporal retries three times, and the run ends `FAILED`.
+- **Session context grows over a long critic loop**, raising per-turn cost
+  as the conversation accumulates. Bounded only indirectly, by
+  `critic_loop_max`.

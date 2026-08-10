@@ -42,15 +42,15 @@ Strict one-way import layering — nothing flows the other way:
 
 - **Determinism in `internal/workflow`**: no `time.Now()` (use `workflow.Now(ctx)`), no `go` goroutines (use `workflow.Selector`/coroutines), no I/O, no map-iteration-order-dependent decisions. Temporal recovers state by replaying history; divergence is a nondeterminism error or silent corruption.
 - **Two distinct retry mechanisms**: validation-retry (workflow-level loop, feeds schema errors back to the same agent via `PromptParams.ValidationError`, bounded by `budgets.validation_retry_max`) vs. Temporal's activity `RetryPolicy` (`MaximumAttempts: 3`, infrastructure failures). The latter re-invokes the underlying CLI — a paid API call. Don't conflate them.
-- **Worker and starter must share a filesystem**: `config.Load` (starter only) resolves `prompt_template` to an absolute path that the worker's `RunAgent` activity reads with `os.ReadFile`. `response_schema` is looser (base-name lookup against embedded schemas only).
+- **Worker and starter must share a filesystem**: `config.Load` (starter only) resolves `prompt_template` to an absolute path that the worker's `RunAgent` activity reads with `os.ReadFile`. `response_schema` is looser (base-name lookup against embedded schemas only). Sessions tighten this further: CLI session files live on the worker's disk, so resumed turns must land on the same worker (single-worker, in practice).
 - **Real harnesses run fully unattended**: `claude-code` uses `--dangerously-skip-permissions`, `cursor` uses `--trust --force`. This is acceptable only because each invocation runs inside a disposable per-agent worktree — never point them at a shared checkout.
 - **Artifact refs are untrusted agent output**: `PublishArtifact` skips (never fails on) refs that don't exist, escape the workdir, or have unknown types, recording them in `Skipped`.
 
 ## Current harness status
 
 - `mock`: scripted, registered only when `TBOT_MOCK_SCRIPT` is set (worker env var).
-- `claude-code`: real, output shape verified against a live `claude` invocation.
-- `cursor`: real, output shape verified live (2026-08-10 dogfood run; flat wrapper with string `result` field, same extract path as claude-code).
+- `claude-code`: real, output shape verified against a live `claude` invocation; session resume implemented, **unverified live**.
+- `cursor`: real, output shape verified live (2026-08-10 dogfood run; flat wrapper with string `result` field, same extract path as claude-code); session resume implemented, **unverified live**.
 - `codex`: registered stub — loads/validates in config, but `Run` always errors.
 
 Env vars (worker): `TEMPORAL_ADDRESS` (also starter, default `localhost:7233`), `TBOT_MOCK_SCRIPT`, `TBOT_ARTIFACTS_DIR` (default `artifacts/`), `TBOT_UI_ADDR` (default `127.0.0.1:8484`; bind failure is logged, not fatal).

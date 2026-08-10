@@ -22,6 +22,11 @@ type Step struct {
 // Script maps an agent name to its ordered invocation results.
 type Script map[string][]Step
 
+// SessionID is the fixed session ID the mock reports for agent, mirroring
+// how real CLIs mint one per conversation. It is exported so tests in
+// other packages can predict what a correctly threaded resume must carry.
+func SessionID(agent string) string { return "mock-session-" + agent }
+
 // Harness replays a scripted sequence of envelopes per agent.
 type Harness struct {
 	script Script
@@ -50,7 +55,8 @@ func LoadScript(path string) (Script, error) {
 func (h *Harness) Name() string { return "mock" }
 
 // Run selects the scripted step for req.AgentName and req.Invocation and
-// returns its Envelope marshaled to JSON.
+// returns its Envelope marshaled to JSON inside a `{"result": ..., "session_id": "mock-session-<agent>"}`
+// wrapper, mirroring the real CLIs' output shape.
 //
 // Invocations past the end of the agent's step list clamp to the last
 // step and replay it forever. req.Timeout is meaningful only to real CLI
@@ -64,6 +70,11 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 
 	if req.Invocation < 0 {
 		return "", fmt.Errorf("mock: invocation %d is negative", req.Invocation)
+	}
+
+	if req.SessionID != "" && req.SessionID != SessionID(req.AgentName) {
+		return "", fmt.Errorf("mock: agent %q resumed session %q, want %q — the workflow mis-threaded a session ID",
+			req.AgentName, req.SessionID, SessionID(req.AgentName))
 	}
 
 	idx := req.Invocation
@@ -86,5 +97,12 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("mock: marshal envelope for agent %q: %w", req.AgentName, err)
 	}
-	return string(out), nil
+	wrapped, err := json.Marshal(struct {
+		Result    string `json:"result"`
+		SessionID string `json:"session_id"`
+	}{Result: string(out), SessionID: SessionID(req.AgentName)})
+	if err != nil {
+		return "", fmt.Errorf("mock: marshal wrapper for agent %q: %w", req.AgentName, err)
+	}
+	return string(wrapped), nil
 }

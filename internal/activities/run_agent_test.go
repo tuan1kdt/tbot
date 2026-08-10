@@ -154,9 +154,16 @@ func TestRunAgent_WritesRawFileAndReturnsPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read raw file: %v", err)
 	}
-	wantBytes, err := json.Marshal(scripted)
+	envBytes, err := json.Marshal(scripted)
 	if err != nil {
 		t.Fatalf("marshal expected envelope: %v", err)
+	}
+	wantBytes, err := json.Marshal(struct {
+		Result    string `json:"result"`
+		SessionID string `json:"session_id"`
+	}{Result: string(envBytes), SessionID: mock.SessionID("coder")})
+	if err != nil {
+		t.Fatalf("marshal expected wrapper: %v", err)
 	}
 	if string(gotBytes) != string(wantBytes) {
 		t.Fatalf("raw file contents = %q, want %q (byte-for-byte harness stdout)", gotBytes, wantBytes)
@@ -210,5 +217,179 @@ func TestRunAgent_UnreadableTemplatePathErrors(t *testing.T) {
 	_, err := env.ExecuteActivity(a.RunAgent, in)
 	if err == nil {
 		t.Fatal("ExecuteActivity() succeeded, want error for unreadable template path")
+	}
+}
+
+// followupEnv registers RunAgent with a capturing harness and returns both.
+func followupEnv(t *testing.T) (*capturingHarness, *testsuite.TestActivityEnvironment, *activities.Activities) {
+	t.Helper()
+	h := &capturingHarness{name: "capture"}
+	reg := harness.NewRegistry()
+	if err := reg.Register(h); err != nil {
+		t.Fatalf("register harness: %v", err)
+	}
+	a := activities.New(reg, t.TempDir())
+	env := newTestEnv(t)
+	env.RegisterActivity(a.RunAgent)
+	return h, env, a
+}
+
+func TestRunAgent_FollowupSkipsTemplateAndResumesSession(t *testing.T) {
+	h, env, a := followupEnv(t)
+
+	in := activities.RunAgentInput{
+		RunID:      "run-1",
+		AgentName:  "coder",
+		Invocation: 1,
+		Harness:    "capture",
+		// Deliberately unreadable: a follow-up turn must never touch the template.
+		PromptTemplate: filepath.Join(t.TempDir(), "does-not-exist.md"),
+		SessionID:      "sess-1",
+		Params: activities.PromptParams{
+			Task:        "build the thing",
+			HumanAnswer: "use postgres",
+		},
+	}
+
+	if _, err := env.ExecuteActivity(a.RunAgent, in); err != nil {
+		t.Fatalf("ExecuteActivity: %v", err)
+	}
+
+	if h.gotRequest.SessionID != "sess-1" {
+		t.Errorf("RunRequest.SessionID = %q, want %q", h.gotRequest.SessionID, "sess-1")
+	}
+	if !strings.Contains(h.gotPrompt, "use postgres") {
+		t.Errorf("follow-up prompt %q should contain the human answer", h.gotPrompt)
+	}
+	if strings.Contains(h.gotPrompt, "build the thing") {
+		t.Errorf("follow-up prompt %q must not repeat the task — the session already has it", h.gotPrompt)
+	}
+}
+
+// TestRunAgent_FollowupPriority asserts the follow-up builder's precedence:
+// ValidationError wins over everything (a validation retry keeps the turn's
+// original params and only adds the error), then HumanAnswer, then
+// Feedback and/or SignalPayload combined.
+func TestRunAgent_FollowupPriority(t *testing.T) {
+	tests := []struct {
+		name       string
+		params     activities.PromptParams
+		wantSubstr []string
+		wantAbsent []string
+	}{
+		{
+			name: "validation error wins over human answer",
+			params: activities.PromptParams{
+				Task:            "t",
+				HumanAnswer:     "the answer",
+				ValidationError: "missing status field",
+			},
+			wantSubstr: []string{"missing status field", "corrected JSON envelope"},
+			wantAbsent: []string{"the answer"},
+		},
+		{
+			name: "human answer wins over feedback",
+			params: activities.PromptParams{
+				Task:        "t",
+				Feedback:    "old feedback",
+				HumanAnswer: "the answer",
+			},
+			wantSubstr: []string{"NEED_INFO", "the answer"},
+			wantAbsent: []string{"old feedback"},
+		},
+		{
+			name: "feedback and signal payload combine",
+			params: activities.PromptParams{
+				Task:          "t",
+				Feedback:      "null pointer in parser",
+				SignalPayload: "approved by CI",
+			},
+			wantSubstr: []string{"null pointer in parser", "approved by CI", "JSON envelope"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, env, a := followupEnv(t)
+			in := activities.RunAgentInput{
+				RunID:          "run-1",
+				AgentName:      "coder",
+				Harness:        "capture",
+				PromptTemplate: filepath.Join(t.TempDir(), "does-not-exist.md"),
+				SessionID:      "sess-1",
+				Params:         tt.params,
+			}
+			if _, err := env.ExecuteActivity(a.RunAgent, in); err != nil {
+				t.Fatalf("ExecuteActivity: %v", err)
+			}
+			for _, s := range tt.wantSubstr {
+				if !strings.Contains(h.gotPrompt, s) {
+					t.Errorf("follow-up %q should contain %q", h.gotPrompt, s)
+				}
+			}
+			for _, s := range tt.wantAbsent {
+				if strings.Contains(h.gotPrompt, s) {
+					t.Errorf("follow-up %q must not contain %q", h.gotPrompt, s)
+				}
+			}
+		})
+	}
+}
+
+// TestRunAgent_ReturnsSessionID asserts RunAgent extracts the wrapper's
+// session_id into its output, and returns "" when the output has none.
+func TestRunAgent_ReturnsSessionID(t *testing.T) {
+	dir := t.TempDir()
+	tmplPath := writeTemplate(t, dir, "prompt.md", "Task: {{.Task}}")
+
+	scripted := config.Envelope{Status: config.StatusCompleted, Message: "done"}
+	reg := harness.NewRegistry()
+	if err := reg.Register(mock.New(mock.Script{
+		"coder": {{Envelope: scripted}},
+	})); err != nil {
+		t.Fatalf("register mock: %v", err)
+	}
+	a := activities.New(reg, t.TempDir())
+	env := newTestEnv(t)
+	env.RegisterActivity(a.RunAgent)
+
+	val, err := env.ExecuteActivity(a.RunAgent, activities.RunAgentInput{
+		RunID: "run-1", AgentName: "coder", Harness: "mock",
+		PromptTemplate: tmplPath, Params: activities.PromptParams{Task: "do it"},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteActivity: %v", err)
+	}
+	var out activities.RunAgentOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if out.SessionID != mock.SessionID("coder") {
+		t.Errorf("out.SessionID = %q, want %q", out.SessionID, mock.SessionID("coder"))
+	}
+}
+
+func TestRunAgent_NoSessionIDInOutputYieldsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	tmplPath := writeTemplate(t, dir, "prompt.md", "Task: {{.Task}}")
+
+	// capturingHarness returns a bare envelope with no wrapper — the
+	// "harness without session support" case.
+	h, env, a := followupEnv(t)
+	_ = h
+
+	val, err := env.ExecuteActivity(a.RunAgent, activities.RunAgentInput{
+		RunID: "run-1", AgentName: "coder", Harness: "capture",
+		PromptTemplate: tmplPath, Params: activities.PromptParams{Task: "do it"},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteActivity: %v", err)
+	}
+	var out activities.RunAgentOutput
+	if err := val.Get(&out); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if out.SessionID != "" {
+		t.Errorf("out.SessionID = %q, want empty for a session-less harness", out.SessionID)
 	}
 }

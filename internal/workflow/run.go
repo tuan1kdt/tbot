@@ -359,6 +359,7 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 			PromptTemplate: agentCfg.PromptTemplate,
 			Workdir:        workdir,
 			Params:         params,
+			SessionID:      as.SessionID,
 		}
 		if err := workflow.ExecuteActivity(r.runAgentCtx, activities.RunAgentActivity, runIn).Get(r.ctx, &out); err != nil {
 			return config.Envelope{}, RunResult{
@@ -366,6 +367,12 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 				FinalAgent: agent,
 				Message:    fmt.Sprintf("agent %q: RunAgent activity failed: %v", agent, err),
 			}, false
+		}
+
+		if out.SessionID != "" {
+			as = r.state.Agents[agent]
+			as.SessionID = out.SessionID
+			r.state.Agents[agent] = as
 		}
 
 		var res activities.ValidateOutputResult

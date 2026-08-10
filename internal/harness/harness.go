@@ -25,6 +25,12 @@ type RunRequest struct {
 	// run. It is assigned by the workflow, never derived by the harness, so
 	// that an activity retry replays the same scripted step deterministically.
 	Invocation int
+	// SessionID, when non-empty, asks the harness to resume that CLI
+	// session instead of starting a new one. Harnesses without session
+	// support ignore it. It comes from a previous invocation's output
+	// (see extract.SessionID); the workflow threads it through, so a
+	// given agent converses in one session for the whole run.
+	SessionID string
 }
 
 // Harness runs one agent invocation and returns the raw stdout it produced.

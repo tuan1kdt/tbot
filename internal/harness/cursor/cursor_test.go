@@ -294,3 +294,35 @@ func TestRun_MalformedOutputSucceeds(t *testing.T) {
 		t.Errorf("Run stdout = %q, want %q", out, want)
 	}
 }
+
+// TestRun_Arguments_Resume asserts a non-empty SessionID inserts exactly
+// "--resume <id>" before the positional prompt, and nothing else changes.
+func TestRun_Arguments_Resume(t *testing.T) {
+	dir := t.TempDir()
+	argvFile := filepath.Join(dir, "argv.txt")
+
+	script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\necho '{}'\n", argvFile)
+	bin := writeFakeBinary(t, script)
+
+	h := New(bin)
+	prompt := "here is the reviewer's feedback"
+	sessionID := "chat-1234"
+	if _, err := h.Run(context.Background(), harness.RunRequest{Prompt: prompt, SessionID: sessionID}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	data, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("read argv file: %v", err)
+	}
+	got := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	want := []string{"-p", "--output-format", "json", "--trust", "--force", "--resume", sessionID, prompt}
+	if len(got) != len(want) {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("argv[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

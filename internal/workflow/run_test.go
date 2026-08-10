@@ -149,7 +149,10 @@ func recordingRunAgent(mu *sync.Mutex, calls *[]activities.RunAgentInput) func(c
 		mu.Lock()
 		*calls = append(*calls, in)
 		mu.Unlock()
-		return activities.RunAgentOutput{RawPath: rawPath(in.AgentName, in.Invocation)}, nil
+		return activities.RunAgentOutput{
+			RawPath:   rawPath(in.AgentName, in.Invocation),
+			SessionID: "sess-" + in.AgentName,
+		}, nil
 	}
 }
 
@@ -1075,5 +1078,159 @@ func TestRun_WorktreeCleanupFailureKeepsOutcome(t *testing.T) {
 	defer mu.Unlock()
 	if len(cleanupCalls) == 0 {
 		t.Fatal("CleanupWorktrees was never called")
+	}
+}
+
+// sessionAt returns calls[i].SessionID with bounds checking, so a failed
+// expectation reports which call was missing instead of panicking.
+func sessionAt(t *testing.T, calls []activities.RunAgentInput, i int) string {
+	t.Helper()
+	if i >= len(calls) {
+		t.Fatalf("want at least %d RunAgent calls, got %d", i+1, len(calls))
+	}
+	return calls[i].SessionID
+}
+
+// TestRun_SessionThreadsThroughCriticLoop asserts each agent's first turn
+// starts fresh and every later turn of the same agent resumes the session
+// its previous turn reported — the BUG_DETECTED loop simply messages the
+// coder's existing session.
+func TestRun_SessionThreadsThroughCriticLoop(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+			{From: "tester", On: config.StatusBugDetected, To: "coder", Loop: true},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1 done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "null pointer"}},
+		rawPath("coder", 1):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v2 done"}},
+		rawPath("tester", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("result = %+v, want COMPLETED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Call order: coder-0, tester-0, coder-1, tester-1.
+	if got := sessionAt(t, calls, 0); got != "" {
+		t.Errorf("coder first turn SessionID = %q, want empty (fresh session)", got)
+	}
+	if got := sessionAt(t, calls, 1); got != "" {
+		t.Errorf("tester first turn SessionID = %q, want empty (fresh session)", got)
+	}
+	if got := sessionAt(t, calls, 2); got != "sess-coder" {
+		t.Errorf("coder second turn SessionID = %q, want %q (resume own session)", got, "sess-coder")
+	}
+	if got := sessionAt(t, calls, 3); got != "sess-tester" {
+		t.Errorf("tester second turn SessionID = %q, want %q (resume own session)", got, "sess-tester")
+	}
+
+	state := mustGetState(t, env)
+	if state.Agents["coder"].SessionID != "sess-coder" {
+		t.Errorf("state.Agents[coder].SessionID = %q, want %q", state.Agents["coder"].SessionID, "sess-coder")
+	}
+}
+
+// TestRun_NeedInfoResumeReusesSession asserts the human's answer is
+// delivered into the session of the agent that asked.
+func TestRun_NeedInfoResumeReusesSession(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusNeedInfo, To: "human"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "10m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusNeedInfo, Message: "which db?"}},
+		rawPath("coder", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(workflow.HumanAnswerSignal, "use postgres")
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("result = %+v, want COMPLETED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := sessionAt(t, calls, 1); got != "sess-coder" {
+		t.Errorf("resumed turn SessionID = %q, want %q", got, "sess-coder")
+	}
+	if calls[1].Params.HumanAnswer != "use postgres" {
+		t.Errorf("resumed turn HumanAnswer = %q, want %q", calls[1].Params.HumanAnswer, "use postgres")
+	}
+}
+
+// TestRun_ValidationRetryResumesSession asserts a schema-invalid response
+// is corrected inside the session the failed attempt just created, not in
+// a fresh one.
+func TestRun_ValidationRetryResumesSession(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder": {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+		},
+		Edges:   []config.Edge{},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0): {Valid: false, Errors: []string{"missing status"}},
+		rawPath("coder", 1): {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("result = %+v, want COMPLETED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := sessionAt(t, calls, 0); got != "" {
+		t.Errorf("first attempt SessionID = %q, want empty", got)
+	}
+	if got := sessionAt(t, calls, 1); got != "sess-coder" {
+		t.Errorf("validation retry SessionID = %q, want %q (resume the session the invalid attempt created)", got, "sess-coder")
+	}
+	if calls[1].Params.ValidationError != "missing status" {
+		t.Errorf("retry ValidationError = %q, want %q", calls[1].Params.ValidationError, "missing status")
 	}
 }

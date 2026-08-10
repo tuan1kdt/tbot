@@ -50,9 +50,15 @@ func (h *Harness) Name() string { return "cursor" }
 
 // Run invokes:
 //
-//	cursor-agent -p --output-format json --trust --force <prompt>
+//	cursor-agent -p --output-format json --trust --force [--resume <session-id>] <prompt>
 //
 // in req.Workdir and returns the captured stdout verbatim.
+//
+// When req.SessionID is non-empty it inserts `--resume <session-id>`
+// before the positional prompt, continuing that existing session.
+// UNVERIFIED LIVE: the resume path has not yet been exercised by a
+// dogfood run (the wrapper's session_id field itself IS live-verified —
+// see this package's doc comment).
 //
 // Note the prompt is a positional argument, not the value of -p: unlike
 // `claude -p <prompt>`, cursor-agent's -p/--print is a boolean flag meaning
@@ -72,15 +78,19 @@ func (h *Harness) Name() string { return "cursor" }
 // internal/activities/worktree.go), never a shared checkout or anything
 // outside it.
 func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, error) {
+	args := []string{
+		"-p",
+		"--output-format", "json",
+		"--trust",
+		"--force",
+	}
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
+	}
+	args = append(args, req.Prompt)
 	spec := harness.ProcessSpec{
-		Name: h.binary,
-		Args: []string{
-			"-p",
-			"--output-format", "json",
-			"--trust",
-			"--force",
-			req.Prompt,
-		},
+		Name:    h.binary,
+		Args:    args,
 		Dir:     req.Workdir,
 		Env:     req.Env,
 		Timeout: req.Timeout,

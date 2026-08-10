@@ -5,6 +5,14 @@ type AgentState struct {
 	LastStatus        string // the status of the last successfully validated envelope
 	Invocations       int    // total RunAgent calls for this agent, including validation retries
 	ValidationRetries int    // count of invalid ValidateOutput results seen for this agent
+
+	// SessionID is the CLI session this agent's invocations converse in,
+	// as reported by the harness ("" for session-less harnesses). Set from
+	// RunAgentOutput.SessionID after every invocation and threaded back
+	// into the next RunAgentInput for this agent, so a NEED_INFO answer, a
+	// critic-loop feedback pass, or a validation retry is a follow-up
+	// message in the same session rather than a fresh conversation.
+	SessionID string
 }
 
 // State is the live status of a workflow run, returned by the GetState
