@@ -49,6 +49,12 @@ tr.row:hover{background:var(--hair-2)}
 #answer button:disabled{opacity:.45;cursor:default}
 .back{display:inline-block;margin-bottom:14px;font-size:11px}
 pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
+#d-graph svg{display:block;width:100%;height:auto;max-height:420px}
+.gedge{fill:none;stroke:var(--ink-3);stroke-width:1.2}
+.gedge.dashed{stroke-dasharray:4 4}
+.glabel{font-size:10px;fill:var(--ink-3)}
+@keyframes gpulse{0%,100%{stroke-opacity:1}50%{stroke-opacity:.2}}
+.gcurrent{animation:gpulse 1.6s ease-in-out infinite}
 </style>
 </head>
 <body>
@@ -66,6 +72,7 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
     <a class="back" href="#/">← runs</a>
     <div id="d-head"></div>
     <div id="d-error"></div>
+    <div class="panel" id="d-graph" hidden></div>
     <div class="panel" id="d-state" hidden></div>
     <div class="panel" id="answer" hidden>
       <h2 id="answer-title">Answer</h2>
@@ -118,6 +125,7 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       answerText.value = '';
       answerNote.hidden = true;
       answerPanel.hidden = true;
+      document.getElementById('d-graph').hidden = true;
       document.getElementById('d-state').hidden = true;
       document.getElementById('d-result').hidden = true;
       document.getElementById('d-files').hidden = true;
@@ -204,6 +212,157 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
     }).finally(function(){ answerSend.disabled = false; });
   });
 
+  function svgEl(tag, attrs){
+    var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+  function stVar(text){ return 'var(--st-' + (ST[text] || 'idle') + ')'; }
+
+  // renderGraph draws the topology as layered SVG: agents left-to-right by
+  // longest path from start over non-loop edges, human + end sink in the
+  // rightmost column, loop edges arcing underneath, wildcard edges from a
+  // dashed "*" marker. state (running) or result (closed) tints it.
+  function renderGraph(g, state, result){
+    var NW = 130, NH = 44, CW = 200, RH = 78, M = 24;
+
+    var byId = {};
+    g.nodes.forEach(function(n){ byId[n.id] = n; });
+
+    // Column assignment: longest path from start, relaxed to fixpoint.
+    // Validated configs are tiny and acyclic on non-loop edges; the guard
+    // only protects against a malformed config looping forever.
+    var col = {};
+    g.nodes.forEach(function(n){ if (n.start) col[n.id] = 0; });
+    var fwd = g.edges.filter(function(e){
+      return !e.loop && byId[e.from] && byId[e.to] && byId[e.to].kind === 'agent';
+    });
+    var changed = true, guard = 0;
+    while (changed && guard++ < 100){
+      changed = false;
+      fwd.forEach(function(e){
+        if (col[e.from] === undefined) return;
+        var want = col[e.from] + 1;
+        if (!(col[e.to] >= want)){ col[e.to] = want; changed = true; }
+      });
+    }
+    var maxCol = 0;
+    g.nodes.forEach(function(n){
+      if (n.kind !== 'agent') return;
+      if (col[n.id] === undefined) col[n.id] = 0;
+      if (col[n.id] > maxCol) maxCol = col[n.id];
+    });
+    var lastCol = maxCol + 1;
+    g.nodes.forEach(function(n){ if (n.kind === 'human') col[n.id] = lastCol; });
+    col.__end = lastCol;
+    var wild = g.edges.some(function(e){ return e.from === '*'; });
+    if (wild) col.__wild = maxCol;
+
+    // Stack nodes within each column.
+    var order = g.nodes.map(function(n){ return n.id; }).concat(['__end']);
+    if (wild) order.push('__wild');
+    var rows = {}, pos = {};
+    order.forEach(function(id){
+      var c = col[id] || 0;
+      var r = rows[c] || 0; rows[c] = r + 1;
+      pos[id] = { x: M + c*CW, y: M + r*RH };
+    });
+    var deepest = 0;
+    Object.keys(rows).forEach(function(c){ if (rows[c] > deepest) deepest = rows[c]; });
+    var width = M*2 + lastCol*CW + NW;
+    var hasLoop = g.edges.some(function(e){ return e.loop; });
+    var height = M*2 + deepest*RH - (RH - NH) + (hasLoop ? 46 : 0);
+
+    var root = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height });
+    var defs = svgEl('defs', {});
+    var marker = svgEl('marker', { id: 'garrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
+    marker.appendChild(svgEl('path', { d: 'M0 0L10 5L0 10z', fill: 'var(--ink-3)' }));
+    defs.appendChild(marker);
+    root.appendChild(defs);
+
+    function edgePath(a, b, loop){
+      if (loop){
+        var yl = height - M + 8;
+        return 'M' + (a.x + NW/2) + ' ' + (a.y + NH) +
+               ' C' + (a.x + NW/2) + ' ' + yl + ' ' + (b.x + NW/2) + ' ' + yl + ' ' +
+               (b.x + NW/2) + ' ' + (b.y + NH);
+      }
+      var x1 = a.x + NW, y1 = a.y + NH/2, x2 = b.x, y2 = b.y + NH/2;
+      var mx = (x1 + x2) / 2;
+      return 'M' + x1 + ' ' + y1 + ' C' + mx + ' ' + y1 + ' ' + mx + ' ' + y2 + ' ' + x2 + ' ' + y2;
+    }
+
+    // Edges first, nodes on top. A closed run adds FinalAgent -> end.
+    var loops = (state && state.Loops) || {};
+    var drawEdges = g.edges.slice();
+    if (result && result.FinalAgent && pos[result.FinalAgent])
+      drawEdges.push({ from: result.FinalAgent, on: result.FinalStatus || '', to: '__end', final: true });
+
+    drawEdges.forEach(function(e){
+      var a = pos[e.from === '*' ? '__wild' : e.from];
+      var b = pos[e.to];
+      if (!a || !b) return;
+      var p = svgEl('path', { d: edgePath(a, b, !!e.loop), 'class': 'gedge' + (e.from === '*' ? ' dashed' : ''), 'marker-end': 'url(#garrow)' });
+      if (e.signal && state && state.Phase === 'waiting_signal' && state.WaitingSignal === e.signal)
+        p.setAttribute('stroke', 'var(--st-info)');
+      if (e.final) p.setAttribute('stroke', stVar(result.Outcome));
+      root.appendChild(p);
+
+      var parts = [e.on];
+      if (e.wait) parts.push('wait ' + e.wait);
+      if (e.signal) parts.push('sig ' + e.signal);
+      if (e.loop && state){
+        var n = loops[e.from + '->' + e.to] || 0;
+        parts.push('×' + n + ' · ' + state.BudgetRemaining + ' left');
+      }
+      var lx, ly;
+      if (e.loop){ lx = (a.x + b.x)/2 + NW/2; ly = height - M + 2; }
+      else { lx = (a.x + NW + b.x)/2; ly = (a.y + b.y)/2 + NH/2 - 8; }
+      var t = svgEl('text', { x: lx, y: ly, 'class': 'glabel', 'text-anchor': 'middle' });
+      t.textContent = parts.join(' · ');
+      root.appendChild(t);
+    });
+
+    g.nodes.forEach(function(n){
+      var p = pos[n.id];
+      var color = 'var(--st-idle)';
+      if (n.kind === 'human'){
+        if (state && state.Phase === 'waiting_human') color = 'var(--st-info)';
+      } else if (state && state.Agents && state.Agents[n.id] && state.Agents[n.id].LastStatus){
+        color = stVar(state.Agents[n.id].LastStatus);
+      } else if (result && result.FinalAgent === n.id && result.FinalStatus){
+        color = stVar(result.FinalStatus);
+      }
+      if (state && state.CurrentAgent === n.id){
+        var ring = svgEl('rect', { x: p.x-4, y: p.y-4, width: NW+8, height: NH+8, rx: 7, fill: 'none', stroke: 'var(--gold)', 'stroke-width': 1.4 });
+        if (state.Phase === 'running') ring.setAttribute('class', 'gcurrent');
+        root.appendChild(ring);
+      }
+      root.appendChild(svgEl('rect', { x: p.x, y: p.y, width: NW, height: NH, rx: 4, fill: 'var(--sunk)', stroke: color, 'stroke-width': 1.4 }));
+      var name = svgEl('text', { x: p.x + NW/2, y: p.y + 19, 'text-anchor': 'middle', fill: 'var(--ink)', 'font-size': 12 });
+      name.textContent = n.id;
+      root.appendChild(name);
+      var sub = svgEl('text', { x: p.x + NW/2, y: p.y + 34, 'text-anchor': 'middle', 'class': 'glabel' });
+      sub.textContent = n.kind === 'human' ? 'human' : n.harness + (n.start ? ' · start' : '');
+      root.appendChild(sub);
+    });
+
+    var ep = pos.__end;
+    root.appendChild(svgEl('circle', { cx: ep.x + NW/2, cy: ep.y + NH/2, r: 16, fill: 'var(--sunk)', stroke: result ? stVar(result.Outcome) : 'var(--st-idle)', 'stroke-width': 1.4 }));
+    var endT = svgEl('text', { x: ep.x + NW/2, y: ep.y + NH/2 + 4, 'text-anchor': 'middle', 'class': 'glabel' });
+    endT.textContent = 'end';
+    root.appendChild(endT);
+
+    if (wild){
+      var wp = pos.__wild;
+      root.appendChild(svgEl('circle', { cx: wp.x + NW/2, cy: wp.y + NH/2, r: 12, fill: 'var(--sunk)', stroke: 'var(--ink-3)', 'stroke-dasharray': '3 3' }));
+      var wT = svgEl('text', { x: wp.x + NW/2, y: wp.y + NH/2 + 4, 'text-anchor': 'middle', fill: 'var(--ink-2)', 'font-size': 12 });
+      wT.textContent = '*';
+      root.appendChild(wT);
+    }
+    return root;
+  }
+
   function renderDetail(d){
     var head = document.getElementById('d-head');
     head.textContent = '';
@@ -215,9 +374,21 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
 
     var errBox = document.getElementById('d-error');
     errBox.textContent = '';
-    [d.stateError, d.resultError].forEach(function(msg){
+    [d.stateError, d.resultError, d.graphError].forEach(function(msg){
       if (msg) errBox.appendChild(el('div', 'err', msg));
     });
+
+    // Graph topology with live/final tint. Redrawn every poll — cheap at
+    // this size, and it keeps overlay state (current agent, loop counts)
+    // trivially in sync.
+    var gPanel = document.getElementById('d-graph');
+    var showGraph = d.graph && d.graph.nodes && d.graph.nodes.length;
+    gPanel.hidden = !showGraph;
+    gPanel.textContent = '';
+    if (showGraph){
+      gPanel.appendChild(el('h2', null, 'Graph'));
+      gPanel.appendChild(renderGraph(d.graph, d.state, d.result));
+    }
 
     // Live state (running only).
     var stPanel = document.getElementById('d-state');
