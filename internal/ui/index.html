@@ -110,6 +110,28 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
   }
   function fmtTime(t){ return t ? t.replace('T',' ').replace('Z','') + ' UTC' : '—'; }
 
+  // branchesTable renders one fan-out round's per-branch outcomes — the same
+  // BranchResult shape on both State (running) and RunResult (closed), so one
+  // function serves both panels. A branch that failed at the activity/
+  // validation level (Error set, Status/Message empty — see
+  // activities.BranchResult) shows FAILED with the error text rather than a
+  // blank status.
+  function branchesTable(branches){
+    var t = el('table'); t.style.marginTop = '12px';
+    var tr0 = el('tr');
+    ['Agent','Status','Branch','Message'].forEach(function(hd){ tr0.appendChild(el('th', null, hd)); });
+    t.appendChild(tr0);
+    branches.forEach(function(b){
+      var tr = el('tr');
+      tr.appendChild(el('td', null, b.Agent));
+      var tdS = el('td'); tdS.appendChild(pill(b.Error ? 'FAILED' : (b.Status || '—'))); tr.appendChild(tdS);
+      tr.appendChild(el('td', 'muted', b.Branch || '—'));
+      tr.appendChild(el('td', 'muted', b.Error || b.Message || '—'));
+      t.appendChild(tr);
+    });
+    return t;
+  }
+
   // costLine renders a run's accounted spend. It takes the whole State or the
   // whole RunResult: both carry the same Go-cased keys, and using one function
   // for both is what stops a closed run from showing a different line than a
@@ -394,6 +416,17 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       root.appendChild(t);
     });
 
+    // "Active" means exactly what State exposes: ActiveAgents (every branch
+    // agent of a fan-out in flight right now), falling back to the single
+    // CurrentAgent when ActiveAgents is empty — which is always, for a run
+    // that never traverses a fan-out edge, so a single-agent turn still gets
+    // its ring exactly as before this feature existed.
+    var running = {};
+    if (state){
+      var activeList = (state.ActiveAgents && state.ActiveAgents.length) ? state.ActiveAgents : (state.CurrentAgent ? [state.CurrentAgent] : []);
+      activeList.forEach(function(id){ running[id] = true; });
+    }
+
     g.nodes.forEach(function(n){
       var p = pos[n.id];
       var color = 'var(--st-idle)';
@@ -404,7 +437,7 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       } else if (result && result.FinalAgent === n.id && result.FinalStatus){
         color = stVar(result.FinalStatus);
       }
-      if (state && state.CurrentAgent === n.id){
+      if (running[n.id]){
         var ring = svgEl('rect', { x: p.x-4, y: p.y-4, width: NW+8, height: NH+8, rx: 7, fill: 'none', stroke: 'var(--gold)', 'stroke-width': 1.4 });
         if (state.Phase === 'running') ring.setAttribute('class', 'gcurrent');
         root.appendChild(ring);
@@ -478,6 +511,12 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       row('phase', pill(st.Phase));
       row('current agent', st.CurrentAgent || '—');
       if (st.WaitingSignal) row('waiting signal', st.WaitingSignal);
+      // Active branches is the fan-out's concurrency made visible: while N
+      // branches are in flight ActiveAgents lists all of them (declared
+      // order), and it is empty the rest of the time — including for a
+      // config that never uses a fan-out edge, so this row simply never
+      // appears there.
+      if ((st.ActiveAgents || []).length) row('active branches', st.ActiveAgents.join(', '));
       row('loop budget left', String(st.BudgetRemaining));
       // Cost lives next to the loop budget: both answer "how much of what I
       // allowed has this run used?".
@@ -488,6 +527,8 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       stPanel.appendChild(kv);
       var agents = st.Agents || {};
       var names = Object.keys(agents).sort();
+      var active = {};
+      (st.ActiveAgents || []).forEach(function(n){ active[n] = true; });
       if (names.length) {
         var t = el('table'); t.style.marginTop = '12px';
         var tr0 = el('tr');
@@ -495,13 +536,27 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
         t.appendChild(tr0);
         names.forEach(function(n){
           var a = agents[n], tr = el('tr');
-          tr.appendChild(el('td', null, n));
+          var tdN = el('td'); tdN.appendChild(document.createTextNode(n));
+          // A running badge next to the name is the concurrency signal in
+          // this table — no new column, no reshuffled layout.
+          if (active[n]) {
+            var badge = el('span', 'pill st-run', 'running');
+            badge.style.marginLeft = '8px';
+            tdN.appendChild(badge);
+          }
+          tr.appendChild(tdN);
           var tdS = el('td'); tdS.appendChild(pill(a.LastStatus || '—')); tr.appendChild(tdS);
           tr.appendChild(el('td', 'muted', String(a.Invocations)));
           tr.appendChild(el('td', 'muted', String(a.ValidationRetries)));
           t.appendChild(tr);
         });
         stPanel.appendChild(t);
+      }
+      // The most recently completed fan-out's per-branch outcomes, siblings
+      // of a failure included. Empty until one round finishes.
+      if ((st.Branches || []).length) {
+        stPanel.appendChild(el('div', 'dim', 'Branches (most recent fan-out)'));
+        stPanel.appendChild(branchesTable(st.Branches));
       }
     }
 
@@ -542,6 +597,13 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       (r.Artifacts || []).forEach(function(a){
         resPanel.appendChild(el('div', 'dim', a.type + ' · ' + a.ref));
       });
+      // Mirrors the live panel's Branches table off RunResult instead of
+      // State — State is only queryable while a run is open, so without this
+      // a fan-out's outcomes would vanish the moment the run closed.
+      if ((r.Branches || []).length) {
+        resPanel.appendChild(el('div', 'dim', 'Branches (most recent fan-out)'));
+        resPanel.appendChild(branchesTable(r.Branches));
+      }
     }
 
     // Artifact files on disk.

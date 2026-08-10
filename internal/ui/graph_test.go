@@ -54,6 +54,42 @@ func TestBuildGraph(t *testing.T) {
 			},
 		},
 		{
+			name: "fanout edge expands into one fork/join leg pair per branch, in declared order",
+			cfg: config.Config{
+				Start: "coder",
+				Agents: map[string]config.Agent{
+					"coder":    {Harness: "mock"},
+					"linter":   {Harness: "mock"},
+					"tester":   {Harness: "mock"},
+					"reviewer": {Harness: "mock"},
+				},
+				Edges: []config.Edge{
+					{From: "coder", On: "COMPLETED", Fanout: []string{"linter", "tester"}, To: "reviewer", Wait: "1m"},
+					{From: "reviewer", On: "BUG_DETECTED", To: "coder", Loop: true},
+					{From: "*", On: "NEED_INFO", To: "human"},
+				},
+			},
+			want: graph{
+				Nodes: []graphNode{
+					{ID: "coder", Kind: "agent", Harness: "mock", Start: true},
+					{ID: "linter", Kind: "agent", Harness: "mock"},
+					{ID: "reviewer", Kind: "agent", Harness: "mock"},
+					{ID: "tester", Kind: "agent", Harness: "mock"},
+					{ID: "human", Kind: "human"},
+				},
+				Edges: []graphEdge{
+					// linter's fork leg (carrying On and Wait) then its join
+					// leg, before tester's — declared order, not sorted.
+					{From: "coder", On: "COMPLETED", To: "linter", Wait: "1m", Fanout: true},
+					{From: "linter", To: "reviewer", Join: true},
+					{From: "coder", On: "COMPLETED", To: "tester", Wait: "1m", Fanout: true},
+					{From: "tester", To: "reviewer", Join: true},
+					{From: "reviewer", On: "BUG_DETECTED", To: "coder", Loop: true},
+					{From: "*", On: "NEED_INFO", To: "human"},
+				},
+			},
+		},
+		{
 			name: "wait and signal attributes pass through",
 			cfg: config.Config{
 				Start: "pr",

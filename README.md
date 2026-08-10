@@ -35,7 +35,10 @@ running it always returns "not implemented". Cost accounting and the
 unit-tested but **never exercised against a live CLI**, they cover USD cost
 for `claude-code` only, and the starter's end-of-run summary does not print
 the figure — it is visible in the `GetState` query, the final `RunResult`, and
-the web UI's run-detail page.
+the web UI's run-detail page. **Fan-out/join edges** (`edges[].fanout`, see
+the dedicated section below) are implemented and unit-tested against the mock
+harness and Temporal's `testsuite` but **never exercised with two real CLIs
+running concurrently** — spec-implemented, UNVERIFIED LIVE.
 
 ## Prerequisites
 
@@ -368,6 +371,49 @@ first invocation, then `COMPLETED` on its second (post-answer) invocation.
 6. The run completes: outcome `COMPLETED`, final agent `tester`, final status
    `TESTED`. `artifacts/<run-id>/coder-1.raw.json` exists alongside
    `coder-0.raw.json` — the coder's second invocation, carrying the answer.
+
+## Fan-out / join edges
+
+**Status: spec-implemented, UNVERIFIED LIVE** — see
+[`docs/architecture.md`](docs/architecture.md)'s "Known gaps" before relying
+on this. It has run only under the mock harness and Temporal's `testsuite`;
+no dogfood run has ever driven two real CLIs concurrently.
+
+An edge may carry a `fanout` list instead of going straight to `to`:
+
+```json
+{ "from": "coder", "on": "COMPLETED", "fanout": ["linter", "tester"], "to": "reviewer" }
+```
+
+When `coder` reaches `COMPLETED`, `linter` and `tester` each run one turn
+concurrently (from a common worktree base, never chained off each other);
+once *both* finish, `reviewer` runs as the join, with both results in its
+prompt in the order they were declared in `fanout` — never completion order.
+`examples/fanout.json` (agents) and `examples/fanout.mock.json` (scripted
+branch outcomes, including a loop-back that revisits the join) are a
+runnable worked example:
+
+```
+make worker-mock MOCK_SCRIPT=examples/fanout.mock.json
+go run ./cmd/starter -config examples/fanout.json -task "Implement a FizzBuzz CLI and make the tests pass"
+```
+
+(`make run-example` is hardcoded to `examples/critic-loop.json`; there is no
+`make` target for an arbitrary config yet, hence the direct `go run`.)
+
+v1 **drains, never cancels**: every branch runs to its own completion even
+after a sibling has already failed, and a branch that fails in 10 seconds
+still waits out a sibling's full 30-minute call. A branch's own `FAILED` or
+`NEED_INFO` status ends the run (`FAILED` / `ESCALATED` respectively) without
+ever running the join — notably, the wildcard `{"from": "*", "on":
+"NEED_INFO", "to": "human"}` edge every shipped example uses does **not**
+fire for a branch agent, because branch statuses are never edge-resolved.
+`budgets.cost_max_usd` can therefore overshoot by up to N+1 agent turns for
+an N-wide fan-out (see "Budgets" above), and validation rejects a config that
+nests a fan-out inside a branch, pauses on human/signal inside a branch, or
+reuses a branch agent as an ordinary node. See docs/architecture.md's
+"Fan-out and join edges" section for the full failure matrix and the
+worktree fork model.
 
 ## Crash-resume demo
 

@@ -170,6 +170,171 @@ harness so far. For session-less harnesses there is no session to resume, so
 the old behavior holds: a fresh prompt render with the answer injected via
 `PromptParams.HumanAnswer`.
 
+## Fan-out and join edges
+
+**Status: spec-implemented, UNVERIFIED LIVE.** See "Known gaps" before
+trusting anything below against a real harness. `config.Edge` gained one
+additive field, `Fanout []string`; `To` stays the required join agent, so a
+fan-out with no join is syntactically inexpressible and `config.Validate`'s
+duplicate-`(from, on)` rejection never had to be relaxed. `examples/fanout.json`
+is the worked example:
+
+```json
+{ "from": "coder",    "on": "COMPLETED",    "fanout": ["linter", "tester"], "to": "reviewer" }
+{ "from": "reviewer", "on": "BUG_DETECTED", "to": "coder", "loop": true }
+```
+
+```mermaid
+flowchart TD
+    C[coder: COMPLETED] --> L[linter — one turn]
+    C --> T[tester — one turn]
+    L --> B{{barrier: drain all,<br/>never cancel}}
+    T --> B
+    B --> R["reviewer (join)<br/>PromptParams.Branches = [linter, tester]<br/>(declared order, not completion order)"]
+```
+
+**Runtime shape.** `runner.loop()` recognizes `len(edge.Fanout) > 0` as a
+distinct block, checked before the `edge.To == "human"` block: it prepares
+every branch's worktree sequentially (see "worktree fork model" below), then
+runs every branch agent for exactly one turn each on its own Temporal
+coroutine (`workflow.Go`), and blocks on a `workflow.WaitGroup` until all `N`
+have finished — the same replay-safe coroutine mechanism the determinism
+rules already sanction for the human-answer/timeout race (see "Determinism
+rules"). Nothing about *which* branch finishes first ever reaches a
+decision: results live in a slice indexed by declared position, never a map,
+and every fold (cost, the join's `Branches`, the severity ladder below) walks
+that slice in **config-declared order**. A fan-out-free edge creates zero
+coroutines and produces a byte-identical history to today's.
+
+**One new type**, `activities.BranchResult` (`Agent`, `Status`, `Message`,
+`Branch`, `Artifacts`, `Error`), is reused verbatim in three places: as
+`PromptParams.Branches` (what the join reads), as `State.Branches` (what
+`GetState` reports for the run's most recently completed fan-out — a second
+fan-out replaces it wholesale, it does not accumulate), and as
+`RunResult.Branches` (the same, surviving run closure). `State` also gains
+`ActiveAgents`, the branch agents currently in flight in declared order;
+`CurrentAgent` deliberately stays pinned to the fan-out's *source* agent for
+the whole parallel phase (mirroring the existing human-pause asymmetry)
+rather than naming one branch arbitrarily or going empty.
+
+**The `Feedback`/`Branches` dual-write.** The join's `PromptParams` carry
+both `Branches` (structured, for a template that iterates it, like
+`examples/prompts/reviewer.md`'s `{{range .Branches}}`) and `Feedback` — a
+plain-text fold of the same slice, `"[agent] status: message"` per branch
+joined by blank lines. This is deliberate, not redundant: every prompt
+template written before this feature only knows `{{.Feedback}}`, and
+`activities.followupMessage` — the function that builds a session-resume
+follow-up message — ignores the template entirely and builds from
+`Feedback`/`HumanAnswer`/`SignalPayload`. Setting `Feedback` is what lets a
+join agent revisited through a loop-back keep receiving its branches' content
+on a resumed turn with no change to `followupMessage`. The flip side, stated
+because nothing validates it: a template that renders **both** `{{.Feedback}}`
+and `{{range .Branches}}` shows every branch's content twice, under two
+headings, on its first (non-resumed) turn.
+
+**Failure matrix.** After the barrier, `N` branch outcomes are reduced by a
+fixed severity ladder — never by wall-clock arrival — scanning branches in
+declared order within each tier:
+
+| Tier | Condition | Siblings | Join runs? | Outcome |
+|---|---|---|---|---|
+| 0 | `PrepareWorktree` fails for a branch | not yet started (sequential prep, before any coroutine) | no | `FAILED`, that branch |
+| 1 | A branch's activity errors, or its validation retries exhaust | drained | no | `FAILED`, that branch |
+| 2 | A branch envelope has `status: "FAILED"` | drained | no | `FAILED`, `fan-out branch %q failed: <message>` |
+| 3 | A branch envelope has `status: "NEED_INFO"` | drained | no | `ESCALATED`, `fan-out branch %q needs information and v1 cannot pause inside a branch: <question>` |
+| 4 | Every branch produced a valid envelope, neither `FAILED` nor `NEED_INFO` | — | **yes** | decided by the join's own status through ordinary edge resolution |
+
+In tiers 1–3 the join never runs, but `State.Branches`/`RunResult.Branches`
+still record all `N` outcomes (siblings' statuses and published artifacts
+included) — a failed fan-out is not a black hole. Tier 1 outranks tier 2
+because an infrastructure/schema failure is worse-known than a modelled
+`FAILED`; tier 2 outranks tier 3 because `FAILED` is more actionable.
+
+**Governing rule: v1 drains, never cancels.** No sibling coroutine is ever
+cancelled once started — cancellation would need a per-branch
+`workflow.WithCancel`, propagation into `RunProcess`'s process-group kill,
+and a cancellation-vs-error distinction the runner does not have, and a
+cancelled agent would leave a half-written worktree and a half-finished CLI
+session with no cleanup story. The honest cost: a branch that fails in 10
+seconds still waits out a sibling's full 30-minute call, since each branch
+independently carries the existing 30m `StartToCloseTimeout` + 1m
+`HeartbeatTimeout` + `MaximumAttempts: 3` — there is no fan-out-level timeout
+and no new budget key in v1. The whole fan-out is bounded by
+`max(branch durations) + the join`. See "Cost accounting" for the
+`cost_max_usd` consequence of this.
+
+**Why `NEED_INFO` escalates rather than parks.** The human-pause machinery
+assumes exactly one parked position (`State.Phase`/`WaitingSignal` are
+scalars, one `human-answer` channel, a bare-string payload with no branch
+qualifier), so v1 cannot park *inside* a branch without redesigning that
+machinery (`cmd/signal` and `internal/ui` together). Given that, a branch's
+`NEED_INFO` escalates the whole run rather than silently passing the question
+to the join as data to answer with another model. The surprising
+consequence, worth repeating because it cannot be validated away: the
+wildcard `{"from": "*", "on": "NEED_INFO", "to": "human"}` edge every shipped
+example uses does **not** govern a branch agent — branch statuses are never
+edge-resolved (see the leaf rule below) — so `Load` logs a warning (not an
+error) whenever a config has both a fan-out edge and that wildcard edge.
+
+**What v1 forbids** (rejected by `config.Validate` at load time, not a
+runtime check): nested fan-out (a branch agent cannot itself fan out — the
+"leaf rule": a branch agent must not be `Config.Start`, the `To` of any edge,
+or the non-wildcard `From` of any edge); `loop: true` on a fan-out edge or
+inside a branch; `signal` on a fan-out edge or inside a branch; `to: "human"`
+on a fan-out edge; an agent that is both a branch and a sequential node, or
+that appears in two `fanout` lists; a fan-out width outside `[2, 8]`. None of
+this is enforced at runtime because the leaf rule alone makes `resolveEdge`
+statically unreachable for any branch agent. `wait` **is** legal on a
+fan-out edge — it sleeps once, before the fork, not per branch. v1 also does
+not cancel siblings, does not merge branch commits, adds no fan-out budget
+key, and bounds nothing at the worker-fleet level: two concurrent 8-wide
+fan-outs can starve a default-configured worker.
+
+**Worktree fork model.** `forkBase := r.lastBranch` is captured **once**,
+before the first branch's `PrepareWorktree` — every branch is prepared with
+that same `BaseRef`, a star rather than a chain, so branch order is never
+semantically load-bearing. The `N` `PrepareWorktree` activities still run
+strictly one at a time, in declared order, in the parent coroutine, before
+any `workflow.Go` — `internal/worktree.Prepare`'s safety under concurrent
+same-repo `git worktree add` is unverified, so v1 sidesteps the question
+entirely rather than answer it; only the long `RunAgent`/`ValidateOutput`/
+`PublishArtifact` calls run concurrently. Branch preparation deliberately
+does not write `r.lastBranch`, so it stays `forkBase` throughout the fan-out,
+which means **the join's base is `forkBase` too**, automatically, through
+the ordinary sequential path — the join's `HEAD` is the fork point, so
+`git diff HEAD..tbot/<short>/linter` from the join's own worktree is a clean
+per-branch delta. `lastBranch` only advances to the join's own branch after
+the join runs, and recency chaining resumes from there:
+
+```mermaid
+flowchart LR
+    HEAD --> C["tbot/&lt;short&gt;/coder"]
+    C -->|forkBase| L["tbot/&lt;short&gt;/linter<br/>(chaining dead-end)"]
+    C -->|forkBase| T["tbot/&lt;short&gt;/tester<br/>(chaining dead-end)"]
+    C -->|forkBase| R["tbot/&lt;short&gt;/reviewer (join)"]
+    R -.->|loop back: ff-only reuse| C
+```
+
+The engine never merges: `Prepare`'s reuse path is `git merge --ff-only`,
+which cannot fast-forward `N` branches into one, so branch *commits* never
+reach the join's worktree automatically. The join sees the source agent's
+code, every branch's published `Artifacts`, and every branch's `Branch` name
+— if the branches' work must be combined, the join agent does it itself
+(`git diff`/`git merge`/`git cherry-pick` against a branch name it was
+handed). This is why v1 serves the idiom authors actually reach for —
+lint/test/scan, i.e. inspection producing reports — and not parallel code
+generation: it is documented, not validated. One sharp corollary of
+"the engine never merges": **a branch agent that commits will break on its
+second visit through a loop**, because the next round's `Prepare` tries to
+fast-forward that branch onto the new `forkBase` and a diverged branch is a
+hard `--ff-only` error (tier 0) — correct-by-design (an agent's commits are
+never silently discarded), but it means branch agents are constrained to be
+read-mostly inspectors, not a style choice. `CleanupWorktrees` needed no
+change at all: it already globs the whole `.tbot/worktrees/<short-run-id>/`
+directory regardless of how many branches it holds, and it still keeps every
+branch — a fan-out round leaves `N+1` branches behind, all of them the run's
+`branch`-typed artifacts.
+
 ## Per-agent sessions
 
 - Each agent converses in one CLI session per run: the first invocation
@@ -293,6 +458,14 @@ buried:
 - **`cursor` runs are not cost-capped at all**, nor are `codex` or `mock`
   runs. A mixed run is capped only over its `claude-code` turns. See "Known
   gaps".
+- **A fan-out edge widens the overshoot from one agent turn to `N+1`.** The
+  gate still runs only once per `loop()` iteration — before the fork and
+  again after the join's turn, never mid-fan-out, because a mid-fan-out gate
+  would need the cancellation story v1 deliberately does not have (see
+  "Fan-out and join edges"). Every drained branch is accounted regardless of
+  whether a sibling already failed, so an `N`-wide fan-out can overshoot
+  `cost_max_usd` by up to `N+1` agent turns instead of the sequential path's
+  `validation_retry_max + 1`.
 
 **Exposure** is two fields and no more: `State.CostUSD` and `State.CostKnown`
 in the `GetState` query for a running run, and the same pair on `RunResult` for
@@ -322,7 +495,11 @@ that rules out:
   workflow ever genuinely needs time (none of tbot's interpreter code does).
 - **`go` goroutines** or any unmanaged concurrency — the replay-safe
   substitutes are Temporal coroutines and `workflow.Selector`, used for the
-  human-answer/timeout race.
+  human-answer/timeout race, and `workflow.Go` paired with
+  `workflow.WaitGroup`, used to drain a fan-out edge's branches (see
+  "Fan-out and join edges"). Both are cooperatively scheduled by the SDK —
+  one coroutine runs at a time, yielding only at await points — so they
+  never introduce the races real goroutines would.
 - **I/O of any kind** — files, CLIs, network. All of it is an activity, whose
   result Temporal records once and replays verbatim.
 - **Map-order dependence** — Go map iteration order is randomized per
@@ -362,7 +539,12 @@ flowchart LR
   diverge with three or more agents or a loop-back that skips an agent. This
   is the design as shipped, not a bug — pinned down by
   `TestRun_LoopBackBaseRefFollowsMostRecentlyPrepared` in
-  `internal/workflow/run_test.go`.
+  `internal/workflow/run_test.go`. **Fan-out edges are the one place this
+  caveat does not apply**: every branch and the join are deliberately
+  prepared from the *same* captured `forkBase` (a star, not a chain), which
+  is graph-correct by construction rather than an accident of recency — see
+  "Fan-out and join edges". Recency chaining is otherwise unchanged and
+  resumes as soon as the join's own turn sets `lastBranch` again.
 - **Idempotent reuse with refresh-on-reuse**: `Prepare` is idempotent on
   *identity* — a repeat call for the same `(run, agent)` reuses the worktree
   and branch (matters for both activity retries and second turns in a critic
@@ -590,3 +772,32 @@ to see — the UI dies with the worker that hosts it).
   (0.6 + 0.6 marshals as `1.2000000000000002`). The budget message formats to
   4 decimal places; any other consumer should format rather than print it
   raw.
+- **Fan-out/join edges (`edges[].fanout`) are spec-implemented but
+  UNVERIFIED LIVE.** Everything about them — the concurrent branches, the
+  barrier, the severity ladder, the star-fork worktree model, the
+  `Feedback`/`Branches` dual-write — is covered only by unit tests and
+  Temporal's `testsuite` against the mock harness; no dogfood run has ever
+  driven this feature against a real harness or a real repository. Specific
+  unknowns: whether two real CLI processes (`claude-code`/`cursor`, both run
+  fully unattended via `--dangerously-skip-permissions`/`--trust --force`)
+  behave correctly run concurrently against sibling worktrees of the same
+  repo; whether `internal/worktree.Prepare`'s underlying `git` calls are
+  actually safe the way sequential prep assumes even without concurrent
+  `git worktree add` (untested, not just unverified concurrently); whether
+  concurrent `RunAgent`/`PublishArtifact` activities writing under the same
+  `<ArtifactsDir>/<run-id>/` directory (distinct filenames, so no content
+  collision, but concurrent `os.MkdirAll` on the shared directory is
+  untested); and worker capacity under a wide fan-out. By design, and worth
+  knowing before it surprises someone in a real run: a branch's `NEED_INFO`
+  escalates the run rather than pausing, and a wildcard `NEED_INFO ->
+  "human"` edge does not fire for a branch agent at all; a branch that fails
+  in seconds still waits out its siblings' full timeout (drain, never
+  cancel); `budgets.cost_max_usd` can overshoot by up to `N+1` agent turns;
+  and a branch agent that commits will hard-error (`--ff-only`) on its
+  second visit through a loop. v1 also forbids, at load time rather than at
+  runtime: nesting a fan-out inside a branch, a loop or signal edge on or
+  inside a branch, `to: "human"` on a fan-out edge, an agent that is both a
+  branch and a sequential node or that fans out from two edges, and a
+  fan-out width outside `[2, 8]`. It adds no fan-out timeout, no per-branch
+  cost cap, and does not merge branch commits — the join agent must do that
+  itself, from the branch names and artifacts the engine hands it.
