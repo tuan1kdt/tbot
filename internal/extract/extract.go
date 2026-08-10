@@ -167,3 +167,21 @@ func firstBalancedObject(text string) (string, error) {
 	}
 	return "", errors.New("extract: unbalanced JSON object (no matching closing brace)")
 }
+
+// SessionID returns the top-level "session_id" string of the first
+// balanced JSON object in raw, or "" when there is no such object, the key
+// is absent, or its value is not a string. It looks only at the outermost
+// object — never inside a "result" wrapper — because the CLIs that report
+// a session ID (claude, cursor-agent) put it on the wrapper itself.
+func SessionID(raw string) string {
+	objText, err := firstBalancedObject(stripFence(raw))
+	if err != nil {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(objText), &m); err != nil {
+		return ""
+	}
+	s, _ := m["session_id"].(string)
+	return s
+}

@@ -126,3 +126,44 @@ func TestObject_ErrorMessagesAreDescriptive(t *testing.T) {
 		t.Fatalf("expected a descriptive extract error, got %v", err)
 	}
 }
+
+func TestSessionID(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "claude-style wrapper",
+			raw:  `{"type":"result","session_id":"4a64eaec-26dd-4785-ae89-318775a4b5ea","result":"{\"status\":\"COMPLETED\"}"}`,
+			want: "4a64eaec-26dd-4785-ae89-318775a4b5ea",
+		},
+		{
+			name: "bare envelope has no session",
+			raw:  `{"status":"COMPLETED","message":"ok"}`,
+			want: "",
+		},
+		{
+			name: "no JSON object at all",
+			raw:  "not json",
+			want: "",
+		},
+		{
+			name: "session_id is not a string",
+			raw:  `{"session_id":42,"result":"x"}`,
+			want: "",
+		},
+		{
+			name: "leading prose before wrapper",
+			raw:  "some log line\n{\"session_id\":\"abc\",\"result\":\"{}\"}",
+			want: "abc",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SessionID(tt.raw); got != tt.want {
+				t.Errorf("SessionID(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
