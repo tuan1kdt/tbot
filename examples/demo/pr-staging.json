@@ -1,0 +1,39 @@
+{
+  "version": "1",
+  "start": "pr-monitor",
+  "agents": {
+    "pr-monitor": {
+      "harness": "mock",
+      "prompt_template": "prompts/generic.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    },
+    "releaser": {
+      "harness": "mock",
+      "prompt_template": "prompts/generic.md",
+      "response_schema": "../../schemas/responses/coder.json"
+    },
+    "build-monitor": {
+      "harness": "mock",
+      "prompt_template": "prompts/generic.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    },
+    "uat": {
+      "harness": "mock",
+      "prompt_template": "prompts/generic.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    }
+  },
+  "edges": [
+    { "from": "pr-monitor", "on": "TESTED", "to": "releaser", "signal": "pr-approved" },
+    { "from": "releaser", "on": "COMPLETED", "to": "build-monitor" },
+    { "from": "build-monitor", "on": "BUG_DETECTED", "to": "build-monitor", "loop": true, "wait": "10s" },
+    { "from": "build-monitor", "on": "TESTED", "to": "uat" },
+    { "from": "*", "on": "NEED_INFO", "to": "human" }
+  ],
+  "budgets": {
+    "critic_loop_max": 5,
+    "validation_retry_max": 2,
+    "need_info_timeout": "5m",
+    "signal_timeout": "10m"
+  }
+}

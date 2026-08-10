@@ -1,0 +1,16 @@
+{
+  "pr-monitor": [
+    { "envelope": { "status": "TESTED", "message": "PR #42 checks are green; awaiting human approval before merge" }, "delay_ms": 1500 }
+  ],
+  "releaser": [
+    { "envelope": { "status": "COMPLETED", "message": "Merged PR #42 and triggered the staging pipeline (build 7311)" }, "delay_ms": 1500 }
+  ],
+  "build-monitor": [
+    { "envelope": { "status": "BUG_DETECTED", "message": "build 7311 still running; staging k8s not rolled out yet (poll 1)" }, "delay_ms": 1000 },
+    { "envelope": { "status": "BUG_DETECTED", "message": "image pushed; staging rollout 2/3 pods ready (poll 2)" }, "delay_ms": 1000 },
+    { "envelope": { "status": "TESTED", "message": "staging rollout complete: 3/3 pods ready on image build-7311" }, "delay_ms": 1000 }
+  ],
+  "uat": [
+    { "envelope": { "status": "TESTED", "message": "UAT on staging passed: feature verified end to end" }, "delay_ms": 1500 }
+  ]
+}
