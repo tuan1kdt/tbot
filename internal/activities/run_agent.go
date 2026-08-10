@@ -26,6 +26,7 @@ type PromptParams struct {
 	Feedback        string
 	ValidationError string
 	HumanAnswer     string
+	SignalPayload   string
 }
 
 // RunAgentInput is the input to the RunAgent activity.

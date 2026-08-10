@@ -234,7 +234,58 @@ func TestRun_WaitEdgeDelaysThenProceeds(t *testing.T) {
 	}
 }
 
-func TestRun_SignalEdgePlaceholderFails(t *testing.T) {
+func TestRun_SignalEdgeProceedsWithPayloadAndReportsWaitingState(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester", Signal: "pr-approved"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m", SignalTimeout: "10m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.RegisterDelayedCallback(func() {
+		state := mustGetState(t, env)
+		if state.Phase != "waiting_signal" {
+			t.Errorf("state.Phase = %q, want %q while waiting on signal edge", state.Phase, "waiting_signal")
+		}
+		if state.WaitingSignal != "pr-approved" {
+			t.Errorf("state.WaitingSignal = %q, want %q", state.WaitingSignal, "pr-approved")
+		}
+		env.SignalWorkflow("pr-approved", "approved by CI")
+	}, time.Minute)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "tester" || result.FinalStatus != config.StatusTested {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=tester FinalStatus=TESTED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("RunAgent call count = %d, want 2 (coder then tester)", len(calls))
+	}
+	if calls[1].Params.SignalPayload != "approved by CI" {
+		t.Fatalf("tester Params.SignalPayload = %q, want %q", calls[1].Params.SignalPayload, "approved by CI")
+	}
+}
+
+func TestRun_SignalEdgeTimeoutEscalates(t *testing.T) {
 	env := newTestEnv(t)
 
 	cfg := config.Config{
@@ -259,17 +310,14 @@ func TestRun_SignalEdgePlaceholderFails(t *testing.T) {
 	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
 
 	result := mustGetResult(t, env)
-	if result.Outcome != workflow.OutcomeFailed || result.FinalAgent != "coder" || result.FinalStatus != config.StatusCompleted {
-		t.Fatalf("result = %+v, want Outcome=FAILED FinalAgent=coder FinalStatus=COMPLETED", result)
-	}
-	if result.Message != "signal edges are not implemented yet" {
-		t.Fatalf("result.Message = %q, want %q", result.Message, "signal edges are not implemented yet")
+	if result.Outcome != workflow.OutcomeEscalated || result.FinalAgent != "coder" || result.FinalStatus != config.StatusCompleted {
+		t.Fatalf("result = %+v, want Outcome=ESCALATED FinalAgent=coder FinalStatus=COMPLETED", result)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
 	if len(calls) != 1 {
-		t.Fatalf("RunAgent call count = %d, want 1 (must fail before invoking downstream agent)", len(calls))
+		t.Fatalf("RunAgent call count = %d, want 1 (must time out before invoking downstream agent)", len(calls))
 	}
 }
 
