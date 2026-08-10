@@ -142,8 +142,9 @@ This registers the `mock` harness (loaded from
 `examples/critic-loop.mock.json`), the workflow interpreter, and the
 `RunAgent`/`ValidateOutput` activities, then serves the `tbot` task queue.
 It also serves tbot's own web UI at `http://127.0.0.1:8484` — a run list,
-per-run detail (live state, result, artifacts), and an answer box for runs
-paused on `NEED_INFO` or an external signal.
+per-run detail (live state, result, artifacts, a live workflow graph with
+agents, edges, and loop counts), and an answer box for runs paused on
+`NEED_INFO` or an external signal.
 
 **Terminal 3 — run the example workflow:**
 

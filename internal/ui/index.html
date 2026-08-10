@@ -303,9 +303,14 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       var b = pos[e.to];
       if (!a || !b) return;
       var p = svgEl('path', { d: edgePath(a, b, !!e.loop), 'class': 'gedge' + (e.from === '*' ? ' dashed' : ''), 'marker-end': 'url(#garrow)' });
+      // The .gedge class rule sets stroke in the stylesheet, which beats an
+      // SVG presentation attribute — override via inline style instead so
+      // these actually take visual effect.
       if (e.signal && state && state.Phase === 'waiting_signal' && state.WaitingSignal === e.signal)
-        p.setAttribute('stroke', 'var(--st-info)');
-      if (e.final) p.setAttribute('stroke', stVar(result.Outcome));
+        p.style.stroke = 'var(--st-info)';
+      if (e.to === 'human' && state && state.Phase === 'waiting_human')
+        p.style.stroke = 'var(--st-info)';
+      if (e.final) p.style.stroke = stVar(result.Outcome);
       root.appendChild(p);
 
       var parts = [e.on];
@@ -317,7 +322,15 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       }
       var lx, ly;
       if (e.loop){ lx = (a.x + b.x)/2 + NW/2; ly = height - M + 2; }
-      else { lx = (a.x + NW + b.x)/2; ly = (a.y + b.y)/2 + NH/2 - 8; }
+      else {
+        // Edges that cross between the same two columns in opposite row
+        // order (e.g. wildcard->human vs finalAgent->end) share the same
+        // midpoint; nudge the label along the direction of travel so the
+        // two texts don't render on top of each other.
+        var y1e = a.y + NH/2, y2e = b.y + NH/2;
+        lx = (a.x + NW + b.x)/2;
+        ly = (y1e + y2e)/2 - 8 + (y2e > y1e ? 8 : y2e < y1e ? -8 : 0);
+      }
       var t = svgEl('text', { x: lx, y: ly, 'class': 'glabel', 'text-anchor': 'middle' });
       t.textContent = parts.join(' · ');
       root.appendChild(t);
