@@ -281,7 +281,8 @@ runtime check): nested fan-out (a branch agent cannot itself fan out — the
 "leaf rule": a branch agent must not be `Config.Start`, the `To` of any edge,
 or the non-wildcard `From` of any edge); `loop: true` on a fan-out edge or
 inside a branch; `signal` on a fan-out edge or inside a branch; `to: "human"`
-on a fan-out edge; an agent that is both a branch and a sequential node, or
+on a fan-out edge; `from: "*"` on a fan-out edge, and `to` equal to `from`;
+an agent that is both a branch and a sequential node, or
 that appears in two `fanout` lists; a fan-out width outside `[2, 8]`. None of
 this is enforced at runtime because the leaf rule alone makes `resolveEdge`
 statically unreachable for any branch agent. `wait` **is** legal on a
@@ -289,6 +290,25 @@ fan-out edge — it sleeps once, before the fork, not per branch. v1 also does
 not cancel siblings, does not merge branch commits, adds no fan-out budget
 key, and bounds nothing at the worker-fleet level: two concurrent 8-wide
 fan-outs can starve a default-configured worker.
+
+**Why `from: "*"` and `to == from` are refused.** Traversing a fan-out edge
+consumes no budget — `loopsTaken`/`critic_loop_max` is only charged by the
+`edge.Loop` branch of `loop()`, and `loop: true` is itself forbidden on a
+fan-out edge, so a fan-out edge that its own downstream agent can re-resolve
+is an unbounded cycle of `N+1` **paid** agent turns per lap that nothing in
+tbot can stop (`budgets.cost_max_usd` only notices for a harness that reports
+cost, and only post-hoc). Exactly two shapes make such a cycle expressible in
+a single edge: a wildcard `from`, which `resolveEdge`'s wildcard tier matches
+for *every* agent including the join (`{"from": "*", "on": "COMPLETED",
+"fanout": [...], "to": "reviewer"}` re-forks on the reviewer's own
+`COMPLETED`, and neither the "must not contain the from agent" rule nor the
+leaf rule catches it — both are vacuous or exempt for `"*"`); and `to` equal
+to `from`, where the join *is* the source. Both are load-time errors. A
+*longer* cycle — fan out to a join, then ordinary edges back to the source, as
+`examples/fanout.json` does — is bounded the ordinary way: the author marks
+the return edge `loop: true` and it consumes `critic_loop_max`. That escape
+hatch is unavailable inside one edge, which is why these two shapes are
+refused instead of budgeted.
 
 **Worktree fork model.** `forkBase := r.lastBranch` is captured **once**,
 before the first branch's `PrepareWorktree` — every branch is prepared with
@@ -796,7 +816,9 @@ to see — the UI dies with the worker that hosts it).
   and a branch agent that commits will hard-error (`--ff-only`) on its
   second visit through a loop. v1 also forbids, at load time rather than at
   runtime: nesting a fan-out inside a branch, a loop or signal edge on or
-  inside a branch, `to: "human"` on a fan-out edge, an agent that is both a
+  inside a branch, `to: "human"` on a fan-out edge, `from: "*"` or `to ==
+  from` on a fan-out edge (either would be a single-edge cycle of `N+1` paid
+  turns per lap that no budget can bound), an agent that is both a
   branch and a sequential node or that fans out from two edges, and a
   fan-out width outside `[2, 8]`. It adds no fan-out timeout, no per-branch
   cost cap, and does not merge branch commits — the join agent must do that

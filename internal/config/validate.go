@@ -208,15 +208,43 @@ func fanoutBranchAgents(c *Config) map[string]bool {
 // (edges[i], which has already been checked to have len(Fanout) > 0):
 // members must be defined agents, not "human", not duplicated, not the
 // edge's own from/to agent, and at least 2 of them; the edge itself must not
-// set loop or signal, or target "human". fanoutOwner tracks, across the
-// whole config, which edge index first claimed each branch agent — an agent
-// may fan out from at most one edge (rule 11), because its worktree branch
-// identity would otherwise be reused under two different fork bases.
+// set loop or signal, target "human", fan out from the wildcard, or join back
+// into its own source. fanoutOwner tracks, across the whole config, which
+// edge index first claimed each branch agent — an agent may fan out from at
+// most one edge (rule 11), because its worktree branch identity would
+// otherwise be reused under two different fork bases.
 func validateFanoutEdge(c *Config, i int, edge Edge, fanoutOwner map[string]int) []error {
 	var errs []error
 
 	if edge.Loop {
 		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not set loop", i))
+	}
+	// A fan-out traversal consumes no budget of any kind, and `loop` above is
+	// forbidden on it, so a fan-out edge that can be re-resolved by its own
+	// downstream agent is an unbounded, paid, single-edge cycle: N+1 agent
+	// turns per lap, forever, with nothing in tbot able to stop it (only
+	// budgets.cost_max_usd even notices, and only for harnesses that report
+	// cost). Exactly two shapes make that cycle expressible in one edge, and
+	// both are refused here rather than guessed at:
+	//
+	//   - from == "*": the wildcard tier of resolveEdge matches EVERY agent,
+	//     including the join, so `join <on>` re-resolves this very edge and
+	//     forks again. Note that rule 6 below ("must not contain the from
+	//     agent") is vacuous for "*", and the leaf rule exempts a wildcard
+	//     From, so nothing else catches this.
+	//   - to == from: the join IS the source, so the source re-emitting `on`
+	//     re-forks immediately.
+	//
+	// A longer cycle (fan-out to a join, then a chain of ordinary edges back
+	// to the source) is bounded the ordinary way: the author marks the return
+	// edge loop: true and it consumes budgets.critic_loop_max. That escape
+	// hatch does not exist for a single-edge cycle, which is why these are
+	// load-time errors instead of a runtime check.
+	if edge.From == "*" {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not have from: %q (a wildcard fan-out is re-matched by its own join and forks forever, and loop is forbidden on a fan-out edge)", i, "*"))
+	}
+	if edge.To == edge.From {
+		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not have to equal from (%q): the join would re-fork on the same status, and loop is forbidden on a fan-out edge", i, edge.From))
 	}
 	if edge.Signal != "" {
 		errs = append(errs, fmt.Errorf("edge[%d]: fanout edges must not set signal", i))

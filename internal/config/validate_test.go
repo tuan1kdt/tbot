@@ -370,6 +370,28 @@ func TestValidate_Fanout(t *testing.T) {
 			wantSubstr: []string{"edge[0]: fanout edges must not set signal"},
 		},
 		{
+			name: "fanout edge must not have a wildcard from",
+			mutate: func(c *Config) {
+				// A wildcard fan-out edge is matched by EVERY agent's status,
+				// including its own join's, so `reviewer COMPLETED` re-resolves
+				// this very edge and forks again — an unbounded, paid,
+				// single-edge cycle that nothing can stop, since `loop` (and
+				// hence critic_loop_max) is forbidden on a fan-out edge.
+				c.Edges[0].From = "*"
+			},
+			wantSubstr: []string{"edge[0]: fanout edges must not have from: \"*\""},
+		},
+		{
+			name: "fanout edge must not join back into its own source",
+			mutate: func(c *Config) {
+				// The same single-edge cycle by the other route: the join is the
+				// fan-out's own source, so the source re-emitting `on` re-forks
+				// forever with no budget to bound it.
+				c.Edges[0].To = "coder"
+			},
+			wantSubstr: []string{"edge[0]: fanout edges must not have to equal from (\"coder\")"},
+		},
+		{
 			name: "fanout edge with wait is valid",
 			mutate: func(c *Config) {
 				c.Edges[0].Wait = "2m"

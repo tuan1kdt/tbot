@@ -411,7 +411,13 @@ fire for a branch agent, because branch statuses are never edge-resolved.
 `budgets.cost_max_usd` can therefore overshoot by up to N+1 agent turns for
 an N-wide fan-out (see "Budgets" above), and validation rejects a config that
 nests a fan-out inside a branch, pauses on human/signal inside a branch, or
-reuses a branch agent as an ordinary node. See docs/architecture.md's
+reuses a branch agent as an ordinary node. A fan-out edge also may not use
+`"from": "*"` or set `to` to its own `from`: a fan-out traversal consumes no
+loop budget and `loop: true` is forbidden on it, so either shape would be a
+single edge that re-forks forever, N+1 paid agent turns per lap. Route the
+cycle through the join instead (`{"from": "reviewer", "on": "BUG_DETECTED",
+"to": "coder", "loop": true}`, as `examples/fanout.json` does) and
+`critic_loop_max` bounds it. See docs/architecture.md's
 "Fan-out and join edges" section for the full failure matrix and the
 worktree fork model.
 
