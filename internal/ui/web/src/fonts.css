@@ -1,0 +1,73 @@
+/* Self-hosted webfonts — no runtime CDN request, ever.
+ *
+ * The woff2 files come from the @fontsource/ibm-plex-{mono,sans} npm packages
+ * and are bundled by Vite into dist/assets/ with content-hashed names, so the
+ * Go binary's //go:embed all:web/dist ships them and internal/ui/server.go's
+ * existing GET /assets/ route serves them.
+ *
+ * Why hand-written @font-face instead of importing @fontsource's own css:
+ * every @fontsource stylesheet lists a woff (v1) src alongside the woff2, and
+ * Vite emits both, doubling the font bytes committed into dist/ for files no
+ * current browser would ever fetch. Only the latin subset is vendored — it
+ * covers the chrome; a glyph outside it falls back to the stack below, which
+ * is the same degradation as before fonts were vendored at all.
+ *
+ * Only the weights the design spec uses are here: mono 400/500/600/700,
+ * sans 400/500/600.
+ */
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-700-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2') format('woff2');
+}

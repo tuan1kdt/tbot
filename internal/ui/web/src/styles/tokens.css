@@ -1,0 +1,186 @@
+/* Design tokens, base typography, and the primitives every area consumes by
+ * class name. Loaded once from src/index.css (which main.tsx imports), before
+ * any per-area sheet, so an area rule can layer on top of a primitive here.
+ *
+ * The :root block is the canonical token set from
+ * docs/design/ui/design-spec.dc.html — nothing else in the app may hard-code a
+ * color, radius, or font stack.
+ *
+ * Shared primitives that live here on purpose (they are used by more than one
+ * component, so they cannot sit in a per-area sheet):
+ *   .pill + .token-*  the one status->token color map, used by pills, graph
+ *                     nodes/edges and the live-output tab dots alike
+ *   .dim, .mono-wrap  muted text, and the overflow-wrap:anywhere rule that
+ *                     keeps hostile agent-authored strings from breaking layout
+ *   .subhead          uppercase micro-label (section eyebrow tracking, .08em)
+ *   .tnum             font-variant-numeric:tabular-nums, for the numeric
+ *                     table cells (inv./retries/cost) call sites already know
+ *                     to be numeric — never applied blanket to td
+ *   .pulse            the only motion primitive; applied only while something
+ *                     is truly in flight, never on a poll refresh
+ */
+
+:root {
+  --ground: #151413;
+  --surface: #1b1918;
+  --surface-raised: #221f1c;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --ink: oklch(93% 0.012 80);
+  --ink-muted: oklch(65% 0.012 80);
+  --ink-faint: oklch(45% 0.01 80);
+  --running: oklch(78% 0.14 85);
+  --success: oklch(75% 0.14 150);
+  --failure: oklch(68% 0.18 25);
+  --waiting: oklch(75% 0.12 235);
+  --warning: oklch(75% 0.15 55);
+  --idle: oklch(65% 0.02 80);
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+
+  /* Ported verbatim from design-spec.dc.html's :root (lines 122–128) — P9's
+   * enabler for "strictly from the tokens" everywhere else in the app. */
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12.5px;
+  --text-base: 13.5px;
+  --text-md: 15px;
+  --text-lg: 19px;
+  --text-xl: 24px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --radius-sm: 2px;
+  --radius-md: 3px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+}
+
+a {
+  color: var(--waiting);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--ink);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+
+/* Section eyebrow (mockups render these as plain divs, weight unset/400 —
+ * <h2> defaults to bold in every browser, so weight must be pinned back to
+ * 400 or the eyebrow reads heavier than every mockup instance). */
+h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+.subhead {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+.dim {
+  color: var(--ink-muted);
+  font-size: 12px; /* mockup literal — falls between --text-xs(11) and --text-sm(12.5), no exact token */
+}
+
+.mono-wrap {
+  overflow-wrap: anywhere;
+}
+
+/* Apply at call sites that already know a cell is numeric (Invocations,
+ * ValidationRetries, CostUSD) — never as a blanket td rule, which would also
+ * catch run-id/git-branch/message text that merely contains digits. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+pre {
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+
+.pill {
+  display: inline-block;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums; /* component inventory: "Uppercase, --text-xs, tabular" */
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid;
+  border-radius: var(--radius-md);
+  padding: 2px 7px; /* mockup literal, no exact token (closest: --space-1 4px) */
+  background: color-mix(in oklch, currentColor 14%, transparent);
+}
+
+.token-running {
+  color: var(--running);
+}
+
+.token-success {
+  color: var(--success);
+}
+
+.token-failure {
+  color: var(--failure);
+}
+
+.token-waiting {
+  color: var(--waiting);
+}
+
+.token-warning {
+  color: var(--warning);
+}
+
+.token-idle {
+  color: var(--idle);
+}
+
+.pulse {
+  animation: pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}

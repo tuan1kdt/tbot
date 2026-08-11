@@ -1,0 +1,174 @@
+/* App chrome: the page skeleton, the top bar, the run-detail header, the run
+ * list's empty state and the per-source degraded error strips.
+ * Imported by components/TopBar.tsx, components/RunHeader.tsx,
+ * components/RunList.tsx and App.tsx (the strips + the detail grid are the
+ * composition root's own markup).
+ */
+
+.page {
+  min-height: 100vh;
+}
+
+.top {
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  font-size: 13px;
+}
+
+/* The fixed "/ runs" / "/ run detail" segment next to the brand mark - a
+ * route fact (see components/TopBar.tsx's `view` prop), never the workflow
+ * or run ID. */
+.crumb {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+/* The always-present "POLLING · <N>S" readout on the right of the top bar.
+ * .poll-error is the one case that overrides it with the real connectivity
+ * error instead (see TopBar.tsx) - a healthy poll must never look like
+ * anything but this fixed, always-pulsing label. */
+.poll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+.poll-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--running);
+  display: inline-block;
+}
+
+.poll-error {
+  color: var(--failure);
+}
+
+.poll-error .poll-dot {
+  background: var(--failure);
+}
+
+.screen {
+  padding: 14px 16px 24px;
+}
+
+/* The run-detail identity row reads as a full-width bar with its own
+ * hairline directly under the top bar, per every run-detail mockup - the
+ * negative margin cancels .screen's own padding on the three sides that
+ * would otherwise inset it, then .run-head re-applies the mockup's own
+ * padding. It must be .screen's first child (see components/RunHeader.tsx)
+ * so there is no preceding sibling margin for the negative top margin to
+ * collapse against and overlap. The back link renders just below it, inside
+ * .screen's normal padding, since none of the mockups render a back
+ * affordance at all (a deliberate deviation to keep list navigation, not a
+ * pixel target). */
+.run-head {
+  display: flex;
+  align-items: baseline;
+  gap: 22px;
+  flex-wrap: wrap;
+  margin: -14px -16px 14px;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.run-head h1 {
+  font-size: 22px;
+  letter-spacing: -0.01em;
+}
+
+.run-head .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-md, 3px);
+  padding: 3px 9px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+
+/* Label word stays .dim's ink-muted; this overrides just the value span
+ * nested inside it (run.runId / a formatted time) to the brighter --ink, per
+ * every run-detail mockup's two-tone "started 14:02:11" treatment. .faint
+ * is the still-open run's "closed —" case, one shade dimmer than the label. */
+.meta-value {
+  color: var(--ink);
+}
+
+.meta-value.faint {
+  color: var(--ink-faint);
+}
+
+.back {
+  display: inline-block;
+  margin-bottom: 10px;
+  font-size: 11px;
+}
+
+.empty {
+  color: var(--ink-faint);
+  border: 1px dashed var(--border);
+  padding: 32px;
+  text-align: center;
+}
+
+.error-strip {
+  border-left: 2px solid var(--failure);
+  border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 7px 8px;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.error-strip button {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+}
+
+.detail-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) 380px;
+}
+
+@media (max-width: 1100px) {
+  .detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.left-stack {
+  min-width: 0;
+}

@@ -858,8 +858,25 @@ is a React 19 + TypeScript + Vite project under `internal/ui/web/`; its
 built output `internal/ui/web/dist/` is committed and embedded with
 `//go:embed all:web/dist`, so `go build ./...` and `go test ./...` work on a
 fresh checkout with no Node toolchain. Runtime still loads no external CDN
-assets. The SPA keeps hash routing (`#/run/<id>`), and polls a small JSON API
-every 2 s:
+assets — IBM Plex Mono/Sans ship as vendored woff2 (via
+`@fontsource/ibm-plex-mono`/`@fontsource/ibm-plex-sans`, latin subset,
+hand-written `@font-face` rules in `src/fonts.css` rather than each
+package's own stylesheet, to avoid bundling the woff v1 fallback nothing
+current fetches) and land under Vite's default `dist/assets/`, so the
+existing `GET /assets/` route serves them with no server change. `src/`
+follows the brief's target shape: `components/` (one file per panel —
+`TopBar`, `RunHeader`, `RunList`, `Graph`, `LiveState`, `LiveOutput`, `Rail`,
+`AnswerForm`, `BranchTable`, `ArtifactList`, `ResultPanel`, `Pill`) and
+`styles/` (`tokens.css`, `chrome.css`, `graph.css`, `panels.css`,
+`tables.css`, `liveoutput.css`) alongside `lib/` and `api/`; `App.tsx` is
+now composition and the 2 s poll only. The graph's layout math
+(`lib/graphLayout.ts` — column/row assignment, back-edge detection,
+fan-out/join group labels, chip de-collision, loop-arc lanes, the
+result-decorated end-node edge) is deliberately pure and state-free so it
+never re-lays-out on a poll tick; `decorateGraph` is the separate,
+poll-aware half that tints nodes/edges/chips from `state`/`result` without
+touching geometry. The SPA keeps hash routing (`#/run/<id>`), and polls a
+small JSON API every 2 s:
 
 - `GET /api/runs` — Temporal visibility listing, filtered to the `Run`
   workflow type in Go and sorted by start time.
@@ -947,9 +964,22 @@ Because `state`/`result` are marshaled verbatim, the cost fields added by
 reads them off the Go-cased keys, rendering `unknown` — never `0`, never
 `undefined` — whenever `CostKnown` is false or the run predates the fields.
 The `internal/ui` Go tests cover the JSON that reaches the page. The web app
-also has Vitest unit coverage for the digest and tail state-machine modules,
-but not end-to-end browser assertions for panel rendering; cost text has not
-been watched in a browser during a real priced run either.
+also has Vitest unit coverage for the digest, tail, normalize, and
+graph-layout modules, plus a jsdom render-test layer (`vite.config.ts`'s
+`test.environment: "jsdom"`, `@testing-library/react`) that mounts the real
+`App` component against raw wire-shaped fixtures (Go casing, Go nulls) for
+four states — running-with-fan-out, waiting_human, closed-failed,
+closed-completed — through the same `fetch` boundary production uses, so
+`normalize.ts` actually runs. Those tests assert the key panels exist, that
+agent-authored strings (including one deliberately HTML-shaped string) land
+as plain DOM text nodes rather than parsed markup, and that the answer
+draft/selected tab survive a simulated poll tick. This is real coverage of
+render logic and has caught real bugs (a missing required prop on `TopBar`,
+caught by `tsc -b` during this same pass) — but jsdom is not a browser: no
+layout, no paint, no real fonts, no CSS cascade beyond what jsdom computes.
+The UI was matched to the design mockups by code review and by these jsdom
+render tests; nobody in this project has opened it in a browser, and cost
+text has not been watched in a real browser during a real priced run either.
 
 Verified live (2026-08-10, mock harness): run list, run detail for running
 and completed runs, the `NEED_INFO` answer form resuming a paused run
@@ -961,7 +991,11 @@ to see — the UI dies with the worker that hosts it); and everything added by
 "Live agent output" — the tail panel and the heartbeat status line are
 covered by Go tests over the JSON and the `Range` responses served to the
 browser plus Vitest unit tests for the digest/tail logic, but no browser
-integration test has been run against a real worker.
+integration test has been run against a real worker. The 2026-08-11/12
+visual-parity pass (fonts, graph layout, fan-out/join labels, loop chips,
+per-tab pulsing, table/panel styling) is in the same position: matched to
+the mockups by code review and jsdom render tests, not by a human looking
+at a rendered page.
 
 ## Known constraints
 
@@ -1126,9 +1160,11 @@ integration test has been run against a real worker.
   there is no `make worker-mock` end-to-end demo of the cost budget either;
   adding an optional cost to the mock script's `Step` is the follow-up that
   would make live-ish verification possible. The run-detail page's cost line
-  is weaker still: Go tests cover the JSON served to the browser, and Vitest
-  now covers digest/tail modules only, so cost rendering itself has no
-  browser-level assertion and has not been executed against a priced run.
+  is weaker still: Go tests cover the JSON served to the browser, and Vitest's
+  jsdom render tests assert the rendered cost string (both the "cost unknown"
+  and the " accounted" cases) against hand-built fixtures — real coverage of
+  the rendering logic, but still no browser-level assertion and no execution
+  against a real priced run.
 - **Accounted cost understates real spend.** Only the successful attempt's
   stdout becomes the recorded `RunAgentOutput`, so the spend of the up-to-two
   failed attempts of a Temporal activity retry never reaches the accumulator.

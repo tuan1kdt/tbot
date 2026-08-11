@@ -1,0 +1,208 @@
+/* Panel surfaces and the rail's contents: the generic .panel box, the kv
+ * grid shared by the live-state and result panels, the answer form, the
+ * live-state activity rows, the result panel's outcome/message/artifact-ref
+ * blocks, and the artifacts-on-disk list.
+ * Imported by components/Rail.tsx, components/LiveState.tsx,
+ * components/ResultPanel.tsx, components/ArtifactList.tsx and
+ * components/AnswerForm.tsx.
+ */
+
+.right-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 12px;
+}
+
+/* auto/1fr label-value grid: label muted, value bright — used by both
+ * LiveState's phase/fan-out/loop-budget/cost rows and ResultPanel's
+ * final-agent/final-status/cost rows. */
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  font-size: 12px;
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--ink-muted);
+}
+
+.kv dd {
+  margin: 0;
+}
+
+/* The large tabular-nums cost figure, shared by the live-state and result
+ * kv grids so a closed run's cost reads the same size as a running one's. */
+.cost-figure {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Right-aligned tabular-nums cells (per-agent history's inv./retries). Not a
+ * blanket table rule — applied only at the call sites that know a cell holds
+ * a count, so it never reaches non-numeric columns like agent name or
+ * message text. */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.answer {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin-bottom: 12px;
+  border: 1px solid var(--waiting);
+  background: color-mix(in oklch, var(--waiting) 12%, var(--ground));
+  padding: 12px;
+}
+
+.answer textarea {
+  width: 100%;
+  min-height: 80px;
+  resize: vertical;
+  margin: 8px 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+
+.answer button {
+  border: 1px solid var(--waiting);
+  background: transparent;
+  color: var(--waiting);
+  font: inherit;
+  padding: 6px 10px;
+}
+
+.answer button:disabled {
+  opacity: 0.6;
+}
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.activity {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 8px 10px;
+}
+
+.activity.stale {
+  opacity: 0.7;
+}
+
+.activity-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+}
+
+.activity-top strong {
+  font-weight: 600;
+}
+
+.activity-meta {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+
+.attempt-badge {
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  padding: 0 5px;
+  font-size: 9.5px;
+}
+
+.retry-badge {
+  border: 1px solid var(--warning);
+  color: var(--warning);
+  background: color-mix(in oklch, var(--warning) 14%, transparent);
+  border-radius: 2px;
+  padding: 0 5px;
+  font-size: 9.5px;
+}
+
+.state-footnote {
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  line-height: 1.5;
+  margin-top: 10px;
+}
+
+/* The outcome pill's own row, above the kv grid rather than inside it —
+ * Outcome (COMPLETED/FAILED/…) is a different vocabulary from FinalStatus
+ * (the per-agent response status shown inside the grid). */
+.outcome-row {
+  margin-bottom: 10px;
+}
+
+.result-message {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink);
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.result-artifacts {
+  margin-top: 12px;
+  font-size: 11px;
+}
+
+/* Distinct from the section eyebrow (.subhead, .08em): this sub-eyebrow
+ * labels RunResult.Artifacts specifically, one level below "Result", so it
+ * reads smaller/tighter than a top-level section heading. */
+.eyebrow-sub {
+  margin: 0 0 6px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.result-artifacts .ref-type {
+  color: var(--ink-faint);
+}
+
+.artifact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.artifact-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.artifact-row:not(:last-child) {
+  border-bottom: 1px dashed var(--border);
+  padding-bottom: 4px;
+}
+
+.artifact-meta {
+  color: var(--ink-faint);
+}

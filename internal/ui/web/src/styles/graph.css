@@ -1,0 +1,193 @@
+/* Workflow graph SVG. Imported by components/Graph.tsx.
+ *
+ * Every tint is carried by a .token-* class from tokens.css and read back out
+ * through `currentColor`, so nodes, edges, chips and the end ring all share the
+ * one status->token map the pills use. The only additions here are the two
+ * NON-status strokes an edge needs when it has no status of its own —
+ * .token-muted (traversed) and .token-faint (not traversed) — which belong to
+ * the graph, not to lib/status.ts.
+ *
+ * No geometry lives in this file: lib/graphLayout.ts emits every coordinate,
+ * including the svg's own width (min-width is set inline from it so a wide
+ * graph scrolls inside .graph-scroll instead of shrinking).
+ */
+
+.token-muted {
+  color: var(--ink-muted);
+}
+
+.token-faint {
+  color: var(--ink-faint);
+}
+
+.graph-scroll {
+  overflow-x: auto;
+}
+
+.graph-scroll svg {
+  display: block;
+}
+
+.edge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.edge.wide {
+  stroke-width: 2;
+}
+
+/* 4 4 = a forward direction not yet traversed; 6 4 = a return arc. The two
+ * dash rhythms are deliberately distinct. */
+.edge.dashed {
+  stroke-dasharray: 4 4;
+}
+
+.edge.arc {
+  stroke-dasharray: 6 4;
+}
+
+.arrow-head {
+  fill: currentColor;
+}
+
+.chip-box {
+  fill: var(--surface);
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+}
+
+/* A loop that has never been traversed reads as an outline, not a fact. */
+.chip-box.chip-pending {
+  stroke-dasharray: 3 2;
+}
+
+.chip-box.chip-warning {
+  fill: color-mix(in oklch, currentColor 12%, var(--surface));
+  stroke: currentColor;
+}
+
+.chip-text {
+  fill: currentColor;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+}
+
+.group-label {
+  fill: var(--ink-faint);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+}
+
+.node-box {
+  width: 120px;
+  height: 52px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background: color-mix(in oklch, currentColor 10%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.node-box.node-inflight {
+  background: color-mix(in oklch, currentColor 12%, var(--surface));
+  box-shadow: 0 0 14px color-mix(in oklch, currentColor 40%, transparent);
+}
+
+.node-box.node-unrun {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.node-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.node-box.node-unrun .node-title {
+  color: var(--ink-muted);
+}
+
+.node-sub {
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.node-box.node-unrun .node-sub {
+  color: var(--ink-faint);
+}
+
+.human-box {
+  width: 90px;
+  height: 90px;
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+  border: 1.5px solid currentColor;
+  background: color-mix(in oklch, currentColor 16%, var(--surface));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.human-box.node-unrun {
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.human-label {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+/* The wildcard marker is never tinted and never pulses: it is a legend for
+ * `from: "*"` edges, not a node the run can be in. */
+.wild {
+  fill: var(--surface);
+  stroke: var(--ink-faint);
+  stroke-dasharray: 3 3;
+}
+
+.wild-label {
+  fill: var(--ink-faint);
+  font-size: 11px;
+}
+
+.end-ring {
+  fill: var(--surface);
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.end-halo {
+  fill: none;
+  stroke: color-mix(in oklch, currentColor 50%, transparent);
+  stroke-width: 1;
+}
+
+.end-label {
+  fill: currentColor;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* Open run: the outcome is not known yet, so the ring stays uncommitted. */
+.end-ring.end-unknown {
+  stroke: var(--border-strong);
+}
+
+.end-halo.end-unknown {
+  stroke: rgba(255, 255, 255, 0.1);
+}
+
+.end-label.end-unknown {
+  fill: var(--ink-faint);
+}

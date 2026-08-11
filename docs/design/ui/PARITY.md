@@ -12,6 +12,105 @@ Useful reference for ported behavior: the old single-file UI is readable at
 `git show 954c1fb:internal/ui/index.html` — its renderGraph had a working
 label-collision nudge and per-edge loop-count rows.
 
+## Status (2026-08-12)
+
+Every MUST item P1-P10 below is DONE. Neither MAY item (A1, A2, A3) was
+implemented in this pass — see "MAY" for what that means for the UI today.
+This was matched to the mockups by **code review and jsdom render tests**
+(`internal/ui/web/src/App.test.tsx`, `src/lib/graphLayout.test.ts`); nobody
+in this workflow opened the page in a real browser, so treat every claim
+below as "renders the intended DOM/SVG structure and text under jsdom", not
+"visually confirmed". `internal/ui/server.go` was not touched: a real
+`npm run build` puts the vendored fonts under `dist/assets/`, which the
+existing `GET /assets/` route already serves, so the MAY-adjacent Go-side
+static-route extension this brief conditionally allowed was not needed and
+was not made.
+
+- **P1 · Fonts** — DONE. `@fontsource/ibm-plex-mono` and
+  `@fontsource/ibm-plex-sans` (latin subset, weights 400/500/600/700 mono,
+  400/500/600 sans) are vendored and wired via hand-written `@font-face`
+  rules in `src/fonts.css` (not each package's own stylesheet, to avoid
+  bundling the unused woff v1 fallback) into `--font-mono`/`--font-sans`.
+  `npm run build` emits them as content-hashed `dist/assets/*.woff2` — no
+  runtime CDN request.
+- **P2 · Graph edge labels never overlap** — DONE. `lib/graphLayout.ts`'s
+  `runSweep` places every chip (forward-edge midpoint labels, loop/backward
+  chips at the bottom of the return arc, fan-out/join group labels) through
+  one deterministic collision sweep keyed off `graph` alone (never off
+  poll-varying text), nudging outward in `CHIP_STEP` increments until no two
+  boxes overlap. Loop chips read `<STATUS> · ×N · M left` from
+  `state.Loops`/`state.BudgetRemaining` and tint `--warning` at
+  `BudgetRemaining === 0` (`decorateGraph`). Covered by
+  `src/lib/graphLayout.test.ts`.
+- **P3 · Loop traversal counts** — DONE. `components/LiveState.tsx` renders
+  one `loop <from>-><to> · N traversals` row per `state.Loops` entry
+  (sorted, so ordering is stable across polls), in addition to the P2 chip.
+- **P4 · Fan-out visuals** — DONE. `graphLayout.ts` reads both `edge.fanout`
+  and `edge.join`: fork legs group into a `fan-out ·N` label (suffixed
+  `(pending)` until a branch has actually run), converging legs group into
+  a `join` label, and the pending direction (never-yet-traversed edges)
+  renders dashed via `decorateGraph`'s tint/dash decision. A `buildGraphLayout`
+  unit test suite exists in `src/lib/graphLayout.test.ts` using a fixture
+  shaped exactly like `examples/fanout.json`'s topology (coder/linter/
+  tester/reviewer, fanout+join expansion, sorted-by-name nodes).
+- **P5 · Live output polish** — DONE. `components/LiveOutput.tsx`: each tab
+  gets a pulsing status dot only while the run is `running`; a
+  `streaming…` cursor row (blinking dot) renders at the bottom while live
+  and no `result` row has arrived yet, replaced by `— ended —` once the run
+  is closed; tag chips are styled by kind (`tool_use` names on
+  `--surface-raised` via the generic tool-chip class, `result` tinted by
+  the ONE status→token map off the outcome segment of its own text,
+  `rate limit` in `--warning`, `raw` in `--idle`).
+- **P6 · Top bar and header parity** — DONE. `components/TopBar.tsx` takes
+  `view: "runs" | "detail"` (breadcrumb `TBOT / runs` or `TBOT / run
+  detail`) and `pollMs` (required prop, not a hardcoded literal) to render
+  the right-aligned `POLLING · 2S` micro-label with its own pulsing dot,
+  swapping to the real error string with a `--failure` dot on an
+  unreachable poll. `components/RunHeader.tsx` renders the status pill with
+  an inline dot that pulses only while running/waiting, and started/closed
+  as muted-label + value pairs.
+- **P7 · Live state panel parity** — DONE. `components/LiveState.tsx`: cost
+  renders as the large tabular-nums figure (`cost-figure`, " accounted"
+  suffix gated on `CostKnown`); the heartbeat footnote line ("Status lines
+  refresh ~every 48s …") is present verbatim; a `fan-out` kv row lists
+  `state.ActiveAgents` when non-empty (falling back to `current agent`
+  otherwise); an `attempt > 1` badge (`retry-badge`) is the solid
+  `--warning`-filled class, distinct from the plain `attempt-badge`; the
+  stale marker computes and renders the actual gap (`formatGap`, e.g.
+  "no heartbeat 2m14s") rather than a fixed string, gated at 90s past the
+  ~48s heartbeat cadence.
+- **P8 · Rail behavior** — DONE. `components/Rail.tsx` renders exactly one
+  of `LiveState` (state present) or `ResultPanel` (result present) in the
+  same rail slot — never both — matching the server's own "GetState only on
+  running workflows" behavior. `BranchTable` takes a `source: "state" |
+  "result"` prop so its column set (git-branch column while running,
+  message column when closed) and its data source track which one is live.
+  `ArtifactList` renders name-left, `size · mtime` right, with the spec's
+  dashed hairline separators.
+- **P9 · Type/table discipline** — DONE. `styles/tables.css` centralizes
+  `tabular-nums` on numeric cells, 2%-ink zebra striping, sticky headers,
+  and uppercase micro-labels at the spec's tracking; spacing/radius/border
+  values are read from `styles/tokens.css`'s `:root` custom properties
+  throughout the component styles rather than re-literaled per file.
+- **P10 · Render smoke tests** — DONE. `vite.config.ts` gained a `test`
+  block (`environment: "jsdom"`, `globals: true`); `package.json` gained
+  `jsdom`, `@testing-library/react`, `@testing-library/dom` as devDeps.
+  `src/App.test.tsx` mounts the real `<App />` through its actual `fetch`
+  boundary (a URL-keyed fetch stub, not a hand-normalized shortcut) against
+  raw wire-shaped fixtures in `src/test/fixtures.ts` — Go casing and Go
+  nulls (`state: null`, `result.Branches: null`, etc.) — for all four
+  required states (running-with-fanout, waiting_human, closed-failed,
+  closed-completed), asserting the key panels render, agent-authored text
+  (including a deliberately HTML-shaped string) lands as plain text nodes
+  and never as parsed markup, and that the selected output tab survives a
+  simulated 2s poll tick. This is the test class PARITY.md called out as
+  the one that would have caught the 001bc8f blank-page crash.
+
+Also fixed in this pass, discovered by the authoritative build: `App.tsx`
+had three `<TopBar conn={conn} />` call sites missing the newly-required
+`pollMs`/`view` props (a `tsc -b` compile error, not a design gap) — a
+small mechanical fix, not a design decision.
+
 ## MUST — frontend-only, data already available
 
 - **P1 · Fonts.** Vendor IBM Plex Mono (400/500/600/700) and IBM Plex Sans
@@ -67,6 +166,16 @@ label-collision nudge and per-edge loop-count rows.
 
 ## MAY — requires an additive Go-side field (allowed, with constraints)
 
+**None of A1, A2, A3 were implemented in this pass** (they are out of scope
+per this run's HARD RULES — the only Go-adjacent edit this run was permitted
+was extending `internal/ui/server.go`'s static routes, and that extension
+itself was not needed because the vendored fonts already land under
+`/assets/`). The UI degrades exactly as it did before this pass for each:
+the rail's per-agent history table still vanishes when a run closes (no
+A1); the answer banner still shows only the raw `WaitingSignal` name, not
+the agent's actual question or an escalation countdown (no A2); the loop
+budget row still reads "N left" with no configured ceiling (no A3).
+
 Every Go change here must be **additive only**: new struct fields, never a
 json tag or rename on an existing field (State/RunResult marshal verbatim
 into Temporal payloads/query responses). No behavior change in
@@ -96,8 +205,13 @@ then degrades exactly as it does today for that datum.
   run build` reproduces the committed `dist/`, `npx vitest run` passes.
 - `go test ./internal/ui/` includes TestStaticAssets_ServedFromEmbed passing
   against the new dist (fonts land under a path the routes serve — if Vite
-  emits them outside `/assets/`, extend the routes AND that test).
+  emits them outside `/assets/`, extend the routes AND that test). Verified:
+  the real build puts fonts under `dist/assets/`, so `server.go` and its
+  test were left untouched and the test still passes against the new dist.
 - The P10 render smoke tests exist and pass; the P4 layout test exists.
+- `src/api/types.ts`'s `GraphEdge.fanout` was corrected from `string[]` to
+  `boolean` to match the wire (`internal/ui/graph.go`'s `graphEdge.Fanout`
+  is a bool with json tag `fanout,omitempty`) — TS-side only, no Go change.
 - Every MUST item above is implemented; every MAY item is either implemented
   or explicitly declared skipped in the envelope message.
 - Docs: update CLAUDE.md/docs/architecture.md only if behavior or build steps

@@ -1,0 +1,54 @@
+/* Shared table rules: the run list, the per-agent history table and both
+ * fan-out branch tables all render bare <table>/<th>/<td>, so styling lives
+ * here once instead of per area. Loaded from src/index.css.
+ *
+ * Two paddings coexist per the mockups and neither reduces to the
+ * --space-* scale (design-spec.dc.html's own "dense by default" exception,
+ * see docs/design/ui's P9 notes): the rail tables (per-agent history,
+ * fan-out branches — run-detail-*.dc.html) use 4px/5px 0 row padding; the
+ * run list (run-list.dc.html) uses 8px/10px all-around padding. RunList's
+ * table is the only one that lives inside `.screen` (chrome.css), so that
+ * ancestor is the hook — no component file needs a table-variant class.
+ */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  text-align: left;
+  font-size: var(--text-2xs);
+  font-weight: 500; /* browsers bold <th> by default; mockups are explicit weight:500 */
+  letter-spacing: 0.05em; /* table-header tracking — distinct from .subhead/h2's .08em eyebrow tracking */
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  padding: 4px 0;
+}
+
+td {
+  padding: 5px 0;
+  vertical-align: top;
+}
+
+thead tr {
+  border-bottom: 1px solid var(--border);
+}
+
+tbody tr:not(:last-child) {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05); /* mockup literal, lighter than --border(.08); no token this faint exists */
+}
+
+/* Zebra via 2% ink-on-surface, not a second hue (design-spec.dc.html line 189). */
+tbody tr:nth-child(even) {
+  background: color-mix(in oklch, var(--ink) 2%, var(--surface));
+}
+
+.screen th,
+.screen td {
+  padding: var(--space-2) var(--space-3);
+}

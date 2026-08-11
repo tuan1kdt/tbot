@@ -78,7 +78,12 @@ export type GraphEdge = {
   loop?: boolean;
   wait?: string;
   signal?: string;
-  fanout?: string[];
+  // fanout is a BOOLEAN on the wire, not a branch list: internal/ui/graph.go's
+  // buildGraph expands one config fan-out edge into a fork leg per branch
+  // member (from: source, to: branch, fanout: true) each followed by a join leg
+  // (from: branch, to: joinAgent, join: true), and graphEdge.Fanout is a bool
+  // with json tag "fanout,omitempty".
+  fanout?: boolean;
   join?: boolean;
 };
 

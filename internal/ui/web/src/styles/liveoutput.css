@@ -1,0 +1,125 @@
+/* Live output: the per-agent tab strip and the tail box.
+ * Imported by components/LiveOutput.tsx.
+ *
+ * .tail-text keeps `overflow-wrap: anywhere` and must never get
+ * `white-space: nowrap`: every row here is untrusted agent-authored output
+ * rendered as a plain text node, and a hostile line must not break layout.
+ */
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.tab {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  padding: 2px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab.active {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* A nested surface one step up from the panel behind it (--surface), so the
+ * tool-name chip below (--surface-raised) still has something to contrast
+ * against instead of disappearing into a same-colored box. */
+.tail-box {
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tail-row {
+  display: flex;
+  gap: 10px;
+}
+
+.tail-tag {
+  width: 80px;
+  flex-shrink: 0;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.tail-tag-muted {
+  color: var(--ink-muted);
+}
+
+.tail-tag-ink {
+  color: var(--ink);
+}
+
+/* Any tag digest.ts didn't emit from its known, fixed set — a tool_use
+ * block's block.name (Bash, Edit, ...), or its generic unhandled-event
+ * fallback — renders as a chip instead of plain text, per the mockup. */
+.tail-tag-tool {
+  color: var(--ink);
+  background: var(--surface-raised);
+  border-radius: var(--radius-sm, 2px);
+  padding: 1px 4px;
+}
+
+.tail-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tail-text-muted {
+  color: var(--ink-muted);
+}
+
+/* Blinking cursor row appended below the tail while the run is live and the
+ * selected tail has not yet produced a `result` row (see LiveOutput.tsx's
+ * hasResult — deliberately NOT keyed off TailState.done, which flips true on
+ * the steady-state 416 nearly every poll of a live stream). */
+.tail-cursor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tail-cursor-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  background: var(--ink);
+  animation: tbotBlink 1s step-end infinite;
+}
+
+.tail-cursor-text {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.tail-ended {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+@keyframes tbotBlink {
+  50% {
+    opacity: 0;
+  }
+}
