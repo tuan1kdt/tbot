@@ -18,6 +18,13 @@ const (
 // PrepareWorktreeInput is the input to the PrepareWorktree activity.
 type PrepareWorktreeInput struct {
 	RepoPath, ShortRunID, Agent, BaseRef string
+	// ResetToBase is set only by a fan-out's branch prepares, and means
+	// reusing an existing worktree re-points it at BaseRef instead of
+	// fast-forwarding onto it. See worktree.PrepareRequest.ResetToBase for
+	// why a fork must not be fast-forwarded. Absent from histories recorded
+	// before the field existed, where it decodes as false — the sequential
+	// path's value.
+	ResetToBase bool
 }
 
 // PrepareWorktreeOutput is the result of the PrepareWorktree activity.
@@ -36,10 +43,11 @@ type CleanupWorktreesInput struct {
 // idempotency, which worktree.Prepare implements.
 func (a *Activities) PrepareWorktree(ctx context.Context, in PrepareWorktreeInput) (PrepareWorktreeOutput, error) {
 	res, err := worktree.Prepare(ctx, worktree.PrepareRequest{
-		RepoPath:   in.RepoPath,
-		ShortRunID: in.ShortRunID,
-		Agent:      in.Agent,
-		BaseRef:    in.BaseRef,
+		RepoPath:    in.RepoPath,
+		ShortRunID:  in.ShortRunID,
+		Agent:       in.Agent,
+		BaseRef:     in.BaseRef,
+		ResetToBase: in.ResetToBase,
 	})
 	if err != nil {
 		return PrepareWorktreeOutput{}, fmt.Errorf("activities: PrepareWorktree: %w", err)

@@ -70,12 +70,24 @@ func (r *runner) runFanout(edge config.Edge, from config.Envelope) (activities.P
 	//    forks from the same point. That is what makes
 	//    `git diff HEAD..tbot/<short>/linter` a clean per-branch delta from
 	//    the join's own worktree.
+	//
+	//    Branch prepares pass resetToBase=true. A branch is a FORK, not a
+	//    chain link: nothing ever merges its commits, and on a second
+	//    traversal of this edge (the shipped example loops back through the
+	//    join into the source, which then fans out again) forkBase has moved
+	//    past the branch's round-1 commits. The chain path's `--ff-only`
+	//    refresh cannot fast-forward a fork onto a base that advanced past it,
+	//    so it would hard-error at this tier and discard the entire round;
+	//    re-pointing the branch at forkBase is what "every branch forks from
+	//    forkBase" already claims to mean. Round-1 branch commits are lost by
+	//    that — see worktree.PrepareRequest.ResetToBase for why that is the
+	//    cheaper of the two losses.
 	workdirs := make([]string, n)
 	branches := make([]string, n)
 	for i, name := range edge.Fanout {
 		workdirs[i] = r.in.RepoPath
 		if r.in.RepoPath != "" {
-			wd, branch, fail, ok := r.prepareWorktree(r.ctx, name, forkBase)
+			wd, branch, fail, ok := r.prepareWorktree(r.ctx, name, forkBase, true)
 			if !ok {
 				return activities.PromptParams{}, fail, false
 			}

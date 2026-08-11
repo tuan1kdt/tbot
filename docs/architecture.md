@@ -329,8 +329,8 @@ the join runs, and recency chaining resumes from there:
 ```mermaid
 flowchart LR
     HEAD --> C["tbot/&lt;short&gt;/coder"]
-    C -->|forkBase| L["tbot/&lt;short&gt;/linter<br/>(chaining dead-end)"]
-    C -->|forkBase| T["tbot/&lt;short&gt;/tester<br/>(chaining dead-end)"]
+    C -->|"forkBase (re-pointed each round)"| L["tbot/&lt;short&gt;/linter<br/>(chaining dead-end)"]
+    C -->|"forkBase (re-pointed each round)"| T["tbot/&lt;short&gt;/tester<br/>(chaining dead-end)"]
     C -->|forkBase| R["tbot/&lt;short&gt;/reviewer (join)"]
     R -.->|loop back: ff-only reuse| C
 ```
@@ -343,13 +343,25 @@ code, every branch's published `Artifacts`, and every branch's `Branch` name
 (`git diff`/`git merge`/`git cherry-pick` against a branch name it was
 handed). This is why v1 serves the idiom authors actually reach for —
 lint/test/scan, i.e. inspection producing reports — and not parallel code
-generation: it is documented, not validated. One sharp corollary of
-"the engine never merges": **a branch agent that commits will break on its
-second visit through a loop**, because the next round's `Prepare` tries to
-fast-forward that branch onto the new `forkBase` and a diverged branch is a
-hard `--ff-only` error (tier 0) — correct-by-design (an agent's commits are
-never silently discarded), but it means branch agents are constrained to be
-read-mostly inspectors, not a style choice. `CleanupWorktrees` needed no
+generation: it is documented, not validated.
+
+**A second traversal of the same fan-out edge re-points each branch, it does
+not fast-forward it.** The shipped example loops back through the join into the
+source, which fans out again, and by then `forkBase` has moved past whatever
+the branch committed in round 1. A branch is a *fork*, not a chain link —
+nothing ever merges its commits and the join forks from the same base it did —
+so "prepare me again from this base" means "be exactly this base": branch
+prepares pass `ResetToBase`, and `Prepare`'s reuse path runs
+`git reset --hard <forkBase>` for them instead of `git merge --ff-only`. The
+chain path is untouched and keeps the never-discard-commits guarantee (a
+diverged base is still a hard error there). The cost of this is that a branch
+agent's round-1 *commits* are discarded on its round-2 visit; the alternative
+was the guaranteed hard `--ff-only` failure at tier 0 that used to kill the
+entire second round, and a branch's reportable output (published artifacts, and
+the branch name in `State.Branches`, which keeps only the most recent round
+anyway) is produced per round. Branch agents are still best written as
+read-mostly inspectors — the shipped branch prompts are — but a branch that
+does commit no longer detonates the run. `CleanupWorktrees` needed no
 change at all: it already globs the whole `.tbot/worktrees/<short-run-id>/`
 directory regardless of how many branches it holds, and it still keeps every
 branch — a fan-out round leaves `N+1` branches behind, all of them the run's
@@ -478,14 +490,17 @@ buried:
 - **`cursor` runs are not cost-capped at all**, nor are `codex` or `mock`
   runs. A mixed run is capped only over its `claude-code` turns. See "Known
   gaps".
-- **A fan-out edge widens the overshoot from one agent turn to `N+1`.** The
-  gate still runs only once per `loop()` iteration — before the fork and
-  again after the join's turn, never mid-fan-out, because a mid-fan-out gate
-  would need the cancellation story v1 deliberately does not have (see
-  "Fan-out and join edges"). Every drained branch is accounted regardless of
-  whether a sibling already failed, so an `N`-wide fan-out can overshoot
-  `cost_max_usd` by up to `N+1` agent turns instead of the sequential path's
-  `validation_retry_max + 1`.
+- **A fan-out edge widens the overshoot from one agent turn to `N`.** The gate
+  is evaluated wherever a next paid turn is about to start: after an agent's
+  turn resolves an edge, and again **after the fan-out's barrier**, on the
+  branches' folded cost, before the join runs. So a fan-out that blows the cap
+  is not billed for its join. It is still not gated *mid*-fan-out — that would
+  need the cancellation story v1 deliberately does not have (see "Fan-out and
+  join edges") — so the `N` branches, all of which were already running
+  concurrently and are never cancelled, are accounted in full regardless of
+  whether a sibling already failed. An `N`-wide fan-out therefore overshoots
+  `cost_max_usd` by up to `N` agent turns instead of the sequential path's one
+  (`validation_retry_max + 1` invocations).
 
 **Exposure** is two fields and no more: `State.CostUSD` and `State.CostKnown`
 in the `GetState` query for a running run, and the same pair on `RunResult` for
@@ -574,6 +589,11 @@ flowchart LR
   force-resetting. This was a deliberate late fix: pure identity-only reuse
   meant a critic loop's tester kept re-testing the code from its *first*
   turn — the coder's intervening fixes never reached the tester's worktree.
+  The single exception is `PrepareRequest.ResetToBase`, set only by a fan-out's
+  branch prepares: for a fork (as opposed to a chain link) reuse re-points the
+  branch at `BaseRef` with `git reset --hard`, because a fork's own commits can
+  never be fast-forwarded onto a base that advanced past them — see "Fan-out
+  and join edges".
 - **Cleanup keeps branches**: `CleanupWorktrees` (once per run, at every
   terminal outcome) removes worktree directories and prunes git metadata but
   never deletes branches — a run's branches *are* its `branch`-typed
@@ -812,9 +832,12 @@ to see — the UI dies with the worker that hosts it).
   escalates the run rather than pausing, and a wildcard `NEED_INFO ->
   "human"` edge does not fire for a branch agent at all; a branch that fails
   in seconds still waits out its siblings' full timeout (drain, never
-  cancel); `budgets.cost_max_usd` can overshoot by up to `N+1` agent turns;
-  and a branch agent that commits will hard-error (`--ff-only`) on its
-  second visit through a loop. v1 also forbids, at load time rather than at
+  cancel); `budgets.cost_max_usd` can overshoot by up to `N` agent turns (the
+  branches, which are never cancelled — the join is gated after the barrier);
+  and a branch agent that commits loses those commits when the same fan-out
+  edge is traversed again, because a second round re-points each branch at the
+  advanced `forkBase` (`git reset --hard`) rather than failing the round on an
+  impossible fast-forward. v1 also forbids, at load time rather than at
   runtime: nesting a fan-out inside a branch, a loop or signal edge on or
   inside a branch, `to: "human"` on a fan-out edge, `from: "*"` or `to ==
   from` on a fan-out edge (either would be a single-edge cycle of `N+1` paid

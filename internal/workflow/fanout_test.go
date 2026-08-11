@@ -407,20 +407,31 @@ func TestRun_FanoutStarForkAndJoinBaseRef(t *testing.T) {
 	coderBranch := fmt.Sprintf("tbot/%s/coder", shortID)
 	reviewerBranch := fmt.Sprintf("tbot/%s/reviewer", shortID)
 
-	type prep struct{ agent, baseRef string }
+	// ResetToBase is what makes the SECOND round survive: a branch is a fork,
+	// so re-preparing it means "be exactly the (now advanced) fork base",
+	// where the chain path's --ff-only refresh would hard-error on any commit
+	// the branch made in round 1 and lose the whole round. Only branch
+	// prepares carry it; the source and the join are chain links and must keep
+	// the never-discard-commits guarantee.
+	type prep struct {
+		agent, baseRef string
+		resetToBase    bool
+	}
 	wantPreps := []prep{
-		{"coder", ""},
-		{"linter", coderBranch}, // star fork: both branches share the source's branch...
-		{"tester", coderBranch},
-		{"reviewer", coderBranch}, // ...and so does the join
-		{"coder", reviewerBranch}, // loop-back: the recency cursor moved to the JOIN, not a branch
-		{"linter", coderBranch},
-		{"tester", coderBranch},
-		{"reviewer", coderBranch},
+		{agent: "coder", baseRef: ""},
+		{agent: "linter", baseRef: coderBranch, resetToBase: true}, // star fork: both branches share the source's branch...
+		{agent: "tester", baseRef: coderBranch, resetToBase: true},
+		{agent: "reviewer", baseRef: coderBranch}, // ...and so does the join
+		{agent: "coder", baseRef: reviewerBranch}, // loop-back: the recency cursor moved to the JOIN, not a branch
+		{agent: "linter", baseRef: coderBranch, resetToBase: true},
+		{agent: "tester", baseRef: coderBranch, resetToBase: true},
+		{agent: "reviewer", baseRef: coderBranch},
 	}
 	for i, want := range wantPreps {
-		if prepCalls[i].Agent != want.agent || prepCalls[i].BaseRef != want.baseRef {
-			t.Fatalf("prepCalls[%d] = {Agent:%s BaseRef:%s}, want {Agent:%s BaseRef:%s}", i, prepCalls[i].Agent, prepCalls[i].BaseRef, want.agent, want.baseRef)
+		got := prepCalls[i]
+		if got.Agent != want.agent || got.BaseRef != want.baseRef || got.ResetToBase != want.resetToBase {
+			t.Fatalf("prepCalls[%d] = {Agent:%s BaseRef:%s ResetToBase:%v}, want {Agent:%s BaseRef:%s ResetToBase:%v}",
+				i, got.Agent, got.BaseRef, got.ResetToBase, want.agent, want.baseRef, want.resetToBase)
 		}
 	}
 
@@ -820,6 +831,62 @@ func TestRun_FanoutUnreportedBranchCostStaysUnknown(t *testing.T) {
 
 	result := mustGetResult(t, env)
 	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 0, false)
+}
+
+// TestRun_FanoutCostGateStopsBeforeTheJoin pins that the cost budget is
+// re-evaluated after the barrier, on the branches' folded cost, BEFORE the join
+// is paid for. The pre-fork gate only ever saw the source's cost, so without
+// this the join was billed unconditionally and the overshoot the gate's own
+// comment bounds at "one agent turn" silently became N+1 of them, each up to
+// validation_retry_max + 1 paid CLI invocations.
+func TestRun_FanoutCostGateStopsBeforeTheJoin(t *testing.T) {
+	env := newTestEnv(t)
+	cfg := fanoutConfig()
+	cfg.Budgets.CostMaxUSD = 1.0
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	// The source alone stays under the cap, so the fork happens; the two
+	// branches together carry the total past it.
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(costRunAgent(&mu, &calls, costScript{
+		rawPath("coder", 0):    0.5,
+		rawPath("linter", 0):   0.3,
+		rawPath("tester", 0):   0.3,
+		rawPath("reviewer", 0): 0.8,
+	}))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):    {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+		rawPath("linter", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "lint clean"}},
+		rawPath("tester", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+		rawPath("reviewer", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "approved"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeBudgetExhausted || result.FinalAgent != "coder" || result.FinalStatus != config.StatusCompleted {
+		t.Fatalf("result = %+v, want Outcome=BUDGET_EXHAUSTED FinalAgent=coder FinalStatus=COMPLETED (the turn the budget stopped after)", result)
+	}
+	if !strings.Contains(result.Message, "cost budget exhausted") {
+		t.Fatalf("Message = %q, want the cost-budget wording", result.Message)
+	}
+
+	// All N branch outcomes still reach the operator: the budget stopping the
+	// join is not a reason to lose what the branches reported.
+	wantBranches(t, "RunResult.Branches", result.Branches, []activities.BranchResult{
+		{Agent: "linter", Status: config.StatusTested, Message: "lint clean"},
+		{Agent: "tester", Status: config.StatusTested, Message: "tests pass"},
+	})
+	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 1.1, true)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if findCall(calls, "reviewer") != nil {
+		t.Fatalf("RunAgent calls = %v, want the join never invoked once the branches blew the budget", agentNames(calls))
+	}
+	if len(calls) != 3 || !calledAgents(calls, "coder", "linter", "tester") {
+		t.Fatalf("RunAgent calls = %v, want exactly coder + both branches (branches always drain)", agentNames(calls))
+	}
 }
 
 // TestRun_FanoutJoinSessionResumeCarriesBranchFold is the regression test the

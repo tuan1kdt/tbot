@@ -570,6 +570,14 @@ failed. Document this in the cost-accounting section of
 `docs/architecture.md`; do not add a mid-fan-out gate (that would need the
 cancellation story v1 deliberately does not have).
 
+**Amendment (post-implementation review).** "Once per loop iteration" leaves
+the join turn ungated: the fold happens inside `runFanout`, and the block in
+§3.1 `continue`s straight into the join's `runAgentWithRetries`. The gate is
+therefore evaluated **once more after the barrier**, before `agent = edge.To`,
+on the branches' folded cost. This is not the forbidden mid-fan-out gate — all
+N branches have already drained, so no cancellation is involved — and it brings
+the overshoot down from N+1 turns to N.
+
 ---
 
 ## 5. Worktree semantics
@@ -640,6 +648,23 @@ correct-by-design — never lose an agent's commits silently — but it means
 "branch agents should be read-mostly inspectors" is a real constraint, not
 a style preference. Say so in the docs and keep the shipped example's
 branch prompts inspection-shaped.
+
+**Amendment (post-implementation review).** That constraint is not survivable:
+the worked example in §2.3 loops back through the join into the source, which
+fans out again, so with a real harness a committing branch agent kills the
+whole second round at tier 0 and discards the work every other agent did in it.
+`--ff-only` is simply the wrong primitive for a fork — nothing ever merges a
+branch's commits and the join forks from the base the branch did, so "prepare
+me again from this base" means "be exactly this base". Branch prepares
+therefore pass a new `ResetToBase` flag (`activities.PrepareWorktreeInput` →
+`worktree.PrepareRequest`; additive, replay-safe, false everywhere else), and
+`Prepare`'s reuse path runs `git reset --hard <BaseRef>` for them. The
+sequential chain path is untouched and keeps the never-discard-commits
+guarantee; the engine still never merges. The residual loss — a branch's
+round-1 commits — is documented in `docs/architecture.md`, and the branch's
+reportable output (published artifacts, plus the branch name in
+`State.Branches`, which keeps only the latest round anyway) is produced per
+round.
 
 **Branches after the run.** Cleanup's rule is unchanged: `CleanupWorktrees`
 removes worktree directories and **keeps branches**. A fan-out run leaves
@@ -948,8 +973,9 @@ appear in the docs rather than be discovered:
 - `terminalReachable` is not weakened by fan-out only because §6.3 rule 13
   makes it skip branch agents; without that fix it would be trivially
   satisfiable for any config containing a fan-out.
-- A branch agent that *commits* will hard-error at tier 0 on its second
-  visit through a loop (§5).
+- A branch agent that *commits* loses those commits when the same fan-out
+  edge is traversed again — see §5's amendment; as originally specified it
+  hard-errored at tier 0 instead, killing the whole round.
 - A join agent whose prompt template ignores `.Branches` silently ignores
   every branch. `Feedback` is populated with the deterministic fold so the
   default path still carries the content, but nothing validates that a join

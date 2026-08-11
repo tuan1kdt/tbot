@@ -310,6 +310,65 @@ func TestPrepare_DivergedBaseErrors(t *testing.T) {
 	}
 }
 
+// TestPrepare_ResetToBaseRepointsDivergedForkBranch reproduces, against real
+// git, the exact call sequence a SECOND traversal of a fan-out edge makes for
+// a branch agent, and proves ResetToBase makes it survive.
+//
+// A fan-out branch is a fork, not a chain link: nothing ever merges its
+// commits, and the join forks from the same base the branch did. So on the
+// branch's next round the honest meaning of "prepare me again from this base"
+// is "be exactly this base" — `git merge --ff-only` is the wrong primitive
+// there and hard-errors the moment the branch committed anything of its own,
+// killing the whole round. ResetToBase is what the chain path must NOT use:
+// TestPrepare_DivergedBaseErrors pins that default.
+func TestPrepare_ResetToBaseRepointsDivergedForkBranch(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+
+	// Round 1: the fan-out source commits, then a branch agent forks from it
+	// and commits work of its own.
+	coder, err := worktree.Prepare(ctx, worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "coder"})
+	if err != nil {
+		t.Fatalf("Prepare coder: %v", err)
+	}
+	commitFile(t, coder.Path, "round1.txt", "coder round 1\n")
+
+	forkReq := worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "linter", BaseRef: coder.Branch, ResetToBase: true}
+	linter, err := worktree.Prepare(ctx, forkReq)
+	if err != nil {
+		t.Fatalf("Prepare linter (round 1): %v", err)
+	}
+	commitFile(t, linter.Path, "lint-report.txt", "linter round 1\n")
+
+	// The join and the loop-back then advance the source's branch, so the
+	// branch's own commit is now diverged from the new fork base.
+	commitFile(t, coder.Path, "round2.txt", "coder round 2\n")
+
+	// Round 2: the same branch agent is prepared again from the advanced fork
+	// base. This is the reuse path (same run, same agent), and it must not
+	// fail.
+	linter2, err := worktree.Prepare(ctx, forkReq)
+	if err != nil {
+		t.Fatalf("Prepare linter (round 2) with ResetToBase: %v", err)
+	}
+	if linter2 != linter {
+		t.Fatalf("reuse changed identity: got %+v, want same Path/Branch as %+v", linter2, linter)
+	}
+
+	if _, err := os.Stat(filepath.Join(linter2.Path, "round2.txt")); err != nil {
+		t.Fatalf("re-pointed worktree missing the new fork base's commit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(linter2.Path, "lint-report.txt")); !os.IsNotExist(err) {
+		t.Fatalf("round-1 branch commit survived the re-point (err=%v): ResetToBase must make the worktree exactly the fork base", err)
+	}
+
+	got := strings.TrimSpace(runGit(t, repo, "rev-parse", linter.Branch))
+	want := strings.TrimSpace(runGit(t, repo, "rev-parse", coder.Branch))
+	if got != want {
+		t.Fatalf("%s = %s, want it re-pointed at %s = %s", linter.Branch, got, coder.Branch, want)
+	}
+}
+
 // TestPrepare_ExistingUnregisteredPathErrors proves that a path which
 // exists on disk but isn't a git-registered worktree (e.g. a leftover from
 // an interrupted attempt) is reported as a clear error instead of being

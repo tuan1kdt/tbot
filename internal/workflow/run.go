@@ -278,22 +278,8 @@ func (r *runner) loop() (RunResult, error) {
 		// budget. This sits deliberately AFTER the terminal-status return
 		// above — gating earlier would relabel a run that had naturally
 		// finished as BUDGET_EXHAUSTED and discard its artifacts.
-		//
-		// Enforcement is inherently post-hoc: cost is only known once the CLI
-		// has been paid for, so the budget stops the next turn and overshoots
-		// by at most one agent turn (validation_retry_max + 1 invocations,
-		// since the gate sits outside the validation-retry loop). The
-		// CostKnown guard is arithmetically redundant — an unknown cost sums
-		// as 0 — and kept because it states the rule: the budget fires only on
-		// cost a harness actually reported, never on an absent one read as $0.
-		if limit := r.in.Config.Budgets.CostMaxUSD; limit > 0 && r.state.CostKnown && r.state.CostUSD >= limit {
-			return RunResult{
-				Outcome:     OutcomeBudgetExhausted,
-				FinalAgent:  agent,
-				FinalStatus: envelope.Status,
-				Message:     fmt.Sprintf("cost budget exhausted: $%.4f accounted >= budgets.cost_max_usd $%.4f", r.state.CostUSD, limit),
-				Artifacts:   envelope.Artifacts,
-			}, nil
+		if budgetResult, exhausted := r.costExhausted(agent, envelope); exhausted {
+			return budgetResult, nil
 		}
 
 		var waitDuration time.Duration
@@ -321,6 +307,16 @@ func (r *runner) loop() (RunResult, error) {
 			joinParams, fanoutFail, ok := r.runFanout(edge, envelope)
 			if !ok {
 				return fanoutFail, nil
+			}
+			// The barrier just folded N branch turns into the accounted cost,
+			// and the join is the next paid turn, so the gate is re-evaluated
+			// here. Skipping it would bill the join unconditionally and make
+			// the overshoot N+1 turns (each up to validation_retry_max + 1 paid
+			// invocations) rather than the one turn the gate promises. This is
+			// not the mid-fan-out gate v1 deliberately lacks: it runs after
+			// every branch has drained, so it needs no cancellation story.
+			if budgetResult, exhausted := r.costExhausted(agent, envelope); exhausted {
+				return budgetResult, nil
 			}
 			// Nothing special happens after the join: the next iteration runs
 			// it through the unmodified runAgentWithRetries and the
@@ -412,7 +408,9 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 	// disabled RepoPath keeps today's behavior exactly: Workdir stays "".
 	workdir := r.in.RepoPath
 	if r.in.RepoPath != "" {
-		wd, branch, fail, prepared := r.prepareWorktree(r.ctx, agent, r.lastBranch)
+		// false: the sequential path is a chain, so reuse fast-forwards and a
+		// diverged branch stays a hard error rather than losing commits.
+		wd, branch, fail, prepared := r.prepareWorktree(r.ctx, agent, r.lastBranch, false)
 		if !prepared {
 			return config.Envelope{}, fail, false
 		}
@@ -429,15 +427,22 @@ func (r *runner) runAgentWithRetries(agent string, params activities.PromptParam
 // own that cursor. On activity failure it returns ok=false with the terminal
 // FAILED RunResult the caller returns from Run.
 //
+// resetToBase distinguishes the two shapes an agent's branch can have, and
+// only the fan-out's branch prepares pass true: a fork must be re-pointed at
+// its (possibly advanced) base on a later round, where a chain link must be
+// fast-forwarded onto it and must never lose its own commits. See
+// worktree.PrepareRequest.ResetToBase.
+//
 // ctx is the CALLER's workflow context: this may be invoked from the main
 // coroutine (the sequential path) and must derive its activity context from
 // whichever coroutine is current.
-func (r *runner) prepareWorktree(ctx workflow.Context, agent, baseRef string) (workdir, branch string, fail RunResult, ok bool) {
+func (r *runner) prepareWorktree(ctx workflow.Context, agent, baseRef string, resetToBase bool) (workdir, branch string, fail RunResult, ok bool) {
 	prepIn := activities.PrepareWorktreeInput{
-		RepoPath:   r.in.RepoPath,
-		ShortRunID: r.shortRunID,
-		Agent:      agent,
-		BaseRef:    baseRef,
+		RepoPath:    r.in.RepoPath,
+		ShortRunID:  r.shortRunID,
+		Agent:       agent,
+		BaseRef:     baseRef,
+		ResetToBase: resetToBase,
 	}
 	var prep activities.PrepareWorktreeOutput
 	wctx := workflow.WithActivityOptions(ctx, r.worktreeOpts)
@@ -591,6 +596,38 @@ func (r *runner) addCostLive(usd float64, known bool) {
 		r.state.CostUSD += usd
 		r.state.CostKnown = true
 	}
+}
+
+// costExhausted reports whether budgets.cost_max_usd has been reached, along
+// with the terminal BUDGET_EXHAUSTED result the caller returns from Run. agent
+// and envelope identify the turn the budget stopped *after* — the last one
+// actually paid for — and its artifacts are carried through so a stopped run
+// still reports what it produced.
+//
+// Enforcement is inherently post-hoc: cost is only known once the CLI has been
+// paid for, so the budget stops the next turn. It is evaluated at every point
+// where a next paid turn is about to start — after an agent's turn resolves an
+// edge, and again after a fan-out's barrier folds its branches in, before the
+// join runs — so the overshoot stays one agent turn (validation_retry_max + 1
+// invocations, since the gate sits outside the validation-retry loop) plus, for
+// a fan-out, the N branch turns that were already running concurrently and are
+// never cancelled.
+//
+// The CostKnown guard is arithmetically redundant — an unknown cost sums as 0 —
+// and kept because it states the rule: the budget fires only on cost a harness
+// actually reported, never on an absent one read as $0.
+func (r *runner) costExhausted(agent string, envelope config.Envelope) (RunResult, bool) {
+	limit := r.in.Config.Budgets.CostMaxUSD
+	if limit <= 0 || !r.state.CostKnown || r.state.CostUSD < limit {
+		return RunResult{}, false
+	}
+	return RunResult{
+		Outcome:     OutcomeBudgetExhausted,
+		FinalAgent:  agent,
+		FinalStatus: envelope.Status,
+		Message:     fmt.Sprintf("cost budget exhausted: $%.4f accounted >= budgets.cost_max_usd $%.4f", r.state.CostUSD, limit),
+		Artifacts:   envelope.Artifacts,
+	}, true
 }
 
 // pauseForHuman implements the human-input pause for an edge whose To is

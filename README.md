@@ -389,6 +389,11 @@ When `coder` reaches `COMPLETED`, `linter` and `tester` each run one turn
 concurrently (from a common worktree base, never chained off each other);
 once *both* finish, `reviewer` runs as the join, with both results in its
 prompt in the order they were declared in `fanout` — never completion order.
+Branch agents are forks, not links in the base-ref chain: nothing merges their
+commits back, and each new traversal of the same fan-out edge re-points their
+worktrees at the advanced common base, discarding commits a branch made in an
+earlier round. Write branch agents as read-mostly inspectors (lint, test,
+scan) and let the join do any integration.
 `examples/fanout.json` (agents) and `examples/fanout.mock.json` (scripted
 branch outcomes, including a loop-back that revisits the join) are a
 runnable worked example:
@@ -408,8 +413,10 @@ still waits out a sibling's full 30-minute call. A branch's own `FAILED` or
 ever running the join — notably, the wildcard `{"from": "*", "on":
 "NEED_INFO", "to": "human"}` edge every shipped example uses does **not**
 fire for a branch agent, because branch statuses are never edge-resolved.
-`budgets.cost_max_usd` can therefore overshoot by up to N+1 agent turns for
-an N-wide fan-out (see "Budgets" above), and validation rejects a config that
+`budgets.cost_max_usd` can therefore overshoot by up to N agent turns for an
+N-wide fan-out — the branches are never cancelled, but the budget is
+re-checked after the barrier, so a fan-out that blows the cap is not billed
+for its join too (see "Budgets" above). Validation rejects a config that
 nests a fan-out inside a branch, pauses on human/signal inside a branch, or
 reuses a branch agent as an ordinary node. A fan-out edge also may not use
 `"from": "*"` or set `to` to its own `from`: a fan-out traversal consumes no

@@ -909,6 +909,14 @@ func TestRun_LoopBackBaseRefFollowsMostRecentlyPrepared(t *testing.T) {
 	if prepCalls[3].Agent != "tester" || prepCalls[3].BaseRef != coderBranch {
 		t.Fatalf("prepCalls[3] = %+v, want Agent=tester BaseRef=%q", prepCalls[3], coderBranch)
 	}
+	// The sequential path is a CHAIN: every branch is a link a later agent
+	// inherits, so reuse must stay a fast-forward that refuses to discard an
+	// agent's commits. ResetToBase belongs to fan-out branches alone.
+	for i, c := range prepCalls {
+		if c.ResetToBase {
+			t.Fatalf("prepCalls[%d] = %+v, want ResetToBase=false on the sequential path", i, c)
+		}
+	}
 }
 
 func TestRun_EmptyRepoPath_NoWorktreeActivities(t *testing.T) {

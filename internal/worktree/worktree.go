@@ -25,6 +25,27 @@ type PrepareRequest struct {
 	// agent's branch, so the tester sees the coder's commits. Empty means
 	// the repository's current HEAD.
 	BaseRef string
+	// ResetToBase changes what reuse of an existing worktree MEANS, and only
+	// fork-shaped callers may set it: a fan-out branch agent, whose branch is
+	// a dead end nothing ever merges and whose next round must fork from the
+	// same (by then advanced) base as its siblings and the join. For those,
+	// "prepare me again from this base" means "be exactly this base", so
+	// reuse re-points the branch and its worktree at BaseRef
+	// (git reset --hard) instead of fast-forwarding onto it.
+	//
+	// Chain-shaped callers — the sequential path, where each agent's branch is
+	// a link every later agent inherits — leave it false and keep the
+	// never-discard-commits guarantee: reuse fast-forwards and a diverged
+	// branch is a hard error.
+	//
+	// A branch agent's round-1 commits are therefore discarded on its round-2
+	// visit. That is the cost of the alternative being a guaranteed hard
+	// failure of the whole round: --ff-only cannot fast-forward a fork's own
+	// commits onto a base that moved past them, and the branch's reportable
+	// output (published artifacts, and the branch name in State.Branches,
+	// which keeps only the most recent round anyway) is produced per round.
+	// Ignored when BaseRef is empty and when the worktree is being created.
+	ResetToBase bool
 }
 
 // PrepareResult is the result of Prepare.
@@ -65,6 +86,11 @@ func worktreePath(repoPath, shortRunID, agent string) (string, error) {
 // merge or discards the agent's own commits. A no-op fast-forward (already
 // up to date) is success. When req.BaseRef is empty, reuse stays a pure
 // short-circuit.
+//
+// req.ResetToBase inverts that last rule for fork-shaped callers only (fan-out
+// branch agents): reuse re-points the branch at req.BaseRef with
+// `git reset --hard`, discarding commits the branch made in an earlier round.
+// See the field's comment for why a fork must not be fast-forwarded.
 func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	branch := branchName(req.ShortRunID, req.Agent)
 	path, err := worktreePath(req.RepoPath, req.ShortRunID, req.Agent)
@@ -84,7 +110,11 @@ func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 			return PrepareResult{}, fmt.Errorf("worktree: path %s already exists but is not a registered git worktree (stale directory from an interrupted attempt); remove it manually before retrying", path)
 		}
 		if req.BaseRef != "" {
-			if _, err := runGit(ctx, "-C", path, "merge", "--ff-only", req.BaseRef); err != nil {
+			if req.ResetToBase {
+				if _, err := runGit(ctx, "-C", path, "reset", "--hard", req.BaseRef); err != nil {
+					return PrepareResult{}, fmt.Errorf("worktree: re-point %s at %s: %w", branch, req.BaseRef, err)
+				}
+			} else if _, err := runGit(ctx, "-C", path, "merge", "--ff-only", req.BaseRef); err != nil {
 				return PrepareResult{}, fmt.Errorf("worktree: fast-forward %s onto %s: %w", branch, req.BaseRef, err)
 			}
 		}
