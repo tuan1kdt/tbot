@@ -4,7 +4,7 @@ NAME ?=
 MOCK_SCRIPT ?= examples/critic-loop.mock.json
 UI_ADDR ?=
 
-.PHONY: dev-server worker worker-mock run-example signal test clean-worktrees
+.PHONY: dev-server worker worker-mock run-example run-ui-rework signal test clean-worktrees
 
 dev-server:
 	mkdir -p .temporal
@@ -18,6 +18,13 @@ worker-mock:
 
 run-example:
 	go run ./cmd/starter -config examples/critic-loop.json -task "Implement a FizzBuzz CLI and make the tests pass"
+
+# The UI-rework dogfood run: cursor agents rebuild internal/ui per the
+# committed design + brief. Needs `make worker` (real harnesses, cursor-agent
+# on PATH) and the design/brief files committed — worktree branches only see
+# committed state.
+run-ui-rework:
+	go run ./cmd/starter -config examples/ui-rework/workflow.json -repo $(CURDIR) -task "Rework tbot's embedded web UI following docs/design/ui/IMPLEMENTATION.md exactly: replace internal/ui/index.html with a React 19 + TypeScript + Vite app under internal/ui/web/ (committed dist/, embedded via go:embed), keeping the Go JSON API and its casing unchanged and preserving every hard invariant in the brief."
 
 signal:
 	go run ./cmd/signal -w $(WORKFLOW_ID) $(if $(NAME),-name "$(NAME)",) -answer "$(ANSWER)"

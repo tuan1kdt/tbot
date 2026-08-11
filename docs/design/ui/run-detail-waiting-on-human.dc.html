@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+
+<helmet>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; background: #151413; }
+    * { box-sizing: border-box; }
+    @keyframes tbotPulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
+    @keyframes tbotBlink { 0%,100% { opacity: 1; } 50% { opacity: 0; } }
+    .tbot-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+    .tbot-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); }
+    .tbot-scroll::-webkit-scrollbar-track { background: transparent; }
+    a { color: oklch(75% 0.12 235); }
+    a:hover { color: oklch(82% 0.1 235); }
+  </style>
+</helmet>
+
+<div style="background:#151413;min-height:100vh;color:oklch(93% 0.012 80);font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:13.5px;">
+
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid rgba(255,255,255,.08);">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-weight:700;letter-spacing:.1em;font-size:13px;">TBOT</span>
+      <span style="color:oklch(45% 0.01 80);font-size:11px;">/ run detail</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.08em;color:oklch(45% 0.01 80);">
+      <span style="width:6px;height:6px;border-radius:50%;background:oklch(78% 0.14 85);display:inline-block;animation:tbotPulse 2.2s ease-in-out infinite;"></span>
+      POLLING · 2S
+    </div>
+  </div>
+
+  <div style="padding:18px 24px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:baseline;gap:22px;flex-wrap:wrap;">
+    <h1 style="font-size:22px;margin:0;font-weight:600;letter-spacing:-0.01em;">example-workflow-a1b2c3</h1>
+    <span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(75% 0.12 235);color:oklch(75% 0.12 235);background:color-mix(in oklch, oklch(75% 0.12 235) 14%, transparent);border-radius:3px;padding:3px 9px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;">
+      <span style="width:6px;height:6px;border-radius:50%;background:oklch(75% 0.12 235);animation:tbotPulse 2.2s ease-in-out infinite;"></span>
+      Waiting · human
+    </span>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">run <span style="color:oklch(93% 0.012 80);">c2a9e4f0-3b18-4d5a-8e02-6f1a9c7d4e5b</span></div>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">started <span style="color:oklch(93% 0.012 80);">15:41:07</span></div>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">closed <span style="color:oklch(45% 0.01 80);">—</span></div>
+  </div>
+
+  <div style="position:sticky;top:0;z-index:5;background:color-mix(in oklch, oklch(75% 0.12 235) 12%, #151413);border-bottom:1px solid oklch(75% 0.12 235);padding:14px 24px;display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="width:8px;height:8px;border-radius:50%;background:oklch(75% 0.12 235);animation:tbotPulse 2.2s ease-in-out infinite;display:inline-block;"></span>
+        <span style="font-size:12.5px;font-weight:600;letter-spacing:.02em;">coder needs input</span>
+      </div>
+      <div style="font-size:10.5px;color:oklch(65% 0.012 80);">waiting 12m04s · auto-escalates in 47m56s</div>
+    </div>
+    <div style="font-size:12.5px;color:oklch(93% 0.012 80);overflow-wrap:anywhere;max-width:900px;">"Which branch strategy should I use — rebase onto main or merge? The current diff conflicts with go.mod changes already on main."</div>
+    <div style="display:flex;gap:10px;align-items:flex-start;">
+      <textarea placeholder="Type your answer…" style="{{ textareaStyle }}" value="{{ answerText }}" onchange="{{ onAnswerChange }}"></textarea>
+      <button onclick="{{ onSend }}" style="{{ sendButtonStyle }}">{{ sendLabel }}</button>
+    </div>
+    <sc-if value="{{ showError }}" hint-placeholder-val="{{ false }}">
+      <div style="font-size:11px;color:oklch(68% 0.18 25);">Failed to deliver answer — connection reset. Your draft is preserved; try again.</div>
+    </sc-if>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 380px;">
+
+    <div style="border-right:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;">
+
+      <div style="border-bottom:1px solid rgba(255,255,255,.08);padding:16px 20px 18px;">
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:12px;">Workflow graph</div>
+        <div class="tbot-scroll" style="overflow-x:auto;">
+          <svg width="960" height="430" viewBox="0 0 960 430" style="display:block;min-width:960px;">
+            <defs>
+              <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" style="fill:oklch(65% 0.012 80)"></path>
+              </marker>
+              <marker id="arrowFaint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" style="fill:oklch(45% 0.01 80)"></path>
+              </marker>
+              <marker id="arrowWaiting" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" style="fill:oklch(75% 0.12 235)"></path>
+              </marker>
+            </defs>
+
+            <line x1="10" y1="210" x2="35" y2="210" style="stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></line>
+            <line x1="135" y1="210" x2="175" y2="210" style="stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></line>
+
+            <path d="M305,210 C360,210 360,80 415,80" style="fill:none;stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></path>
+            <line x1="305" y1="210" x2="415" y2="210" style="stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></line>
+            <path d="M305,210 C360,210 360,340 415,340" style="fill:none;stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></path>
+
+            <path d="M545,80 C600,80 600,210 655,210" style="fill:none;stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></path>
+            <line x1="545" y1="210" x2="655" y2="210" style="stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></line>
+            <path d="M545,340 C600,340 600,210 655,210" style="fill:none;stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></path>
+
+            <line x1="785" y1="210" x2="835" y2="210" style="stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></line>
+
+            <path d="M718,236 C718,400 242,400 242,236" style="fill:none;stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:6 4" marker-end="url(#arrowFaint)"></path>
+
+            <line x1="225" y1="236" x2="225" y2="298" style="stroke:oklch(75% 0.12 235);stroke-width:1.5" marker-end="url(#arrowWaiting)"></line>
+            <line x1="258" y1="298" x2="258" y2="236" style="stroke:oklch(45% 0.01 80);stroke-width:1.5;stroke-dasharray:4 4" marker-end="url(#arrowFaint)"></line>
+
+            <foreignObject x="330" y="140" width="140" height="30"><div style="font-size:9.5px;letter-spacing:.04em;color:oklch(45% 0.01 80);text-align:center;">fan-out ·3 (pending)</div></foreignObject>
+            <foreignObject x="585" y="176" width="80" height="24"><div style="font-size:9.5px;letter-spacing:.04em;color:oklch(45% 0.01 80);text-align:center;">join</div></foreignObject>
+            <foreignObject x="360" y="378" width="240" height="30"><div style="font-size:9.5px;letter-spacing:.05em;color:oklch(45% 0.01 80);text-align:center;border:1px dashed rgba(255,255,255,.14);border-radius:3px;padding:2px 6px;display:inline-block;background:#1b1918;">BUG_DETECTED · ×0 · 3 left</div></foreignObject>
+            <foreignObject x="264" y="250" width="140" height="42"><div style="font-size:9.5px;letter-spacing:.04em;color:oklch(75% 0.12 235);text-align:left;">NEED_INFO</div></foreignObject>
+
+            <foreignObject x="5" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.14 150);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.14 150) 10%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">planner</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="175" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.12 235);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.12 235) 12%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;animation:tbotPulse 2.2s ease-in-out infinite;box-shadow:0 0 14px color-mix(in oklch, oklch(75% 0.12 235) 40%, transparent);"><div style="font-size:12.5px;font-weight:600;">coder</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="205" y="300" width="90" height="90"><div style="width:90px;height:90px;clip-path:polygon(50% 0%,100% 50%,50% 100%,0% 50%);border:1.5px solid oklch(75% 0.12 235);background:color-mix(in oklch, oklch(75% 0.12 235) 16%, #1b1918);display:flex;align-items:center;justify-content:center;animation:tbotPulse 2.2s ease-in-out infinite;"><div style="font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:oklch(93% 0.012 80);">human</div></div></foreignObject>
+
+            <foreignObject x="415" y="54" width="130" height="52"><div style="width:120px;height:52px;border:1px solid rgba(255,255,255,.16);border-radius:3px;background:#1b1918;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;color:oklch(45% 0.01 80);">critic-1</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(45% 0.01 80);">cursor-cli</div></div></foreignObject>
+
+            <foreignObject x="415" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1px solid rgba(255,255,255,.16);border-radius:3px;background:#1b1918;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;color:oklch(45% 0.01 80);">critic-2</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(45% 0.01 80);">cursor-cli</div></div></foreignObject>
+
+            <foreignObject x="415" y="314" width="130" height="52"><div style="width:120px;height:52px;border:1px solid rgba(255,255,255,.16);border-radius:3px;background:#1b1918;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;color:oklch(45% 0.01 80);">critic-3</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(45% 0.01 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="655" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1px solid rgba(255,255,255,.16);border-radius:3px;background:#1b1918;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;color:oklch(65% 0.012 80);">tester</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(45% 0.01 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="840" y="180" width="60" height="60"><div style="width:60px;height:60px;border-radius:50%;border:2px solid rgba(255,255,255,.16);box-shadow:0 0 0 4px #151413, 0 0 0 5px rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(45% 0.01 80);">end</div></foreignObject>
+          </svg>
+        </div>
+      </div>
+
+      <div style="flex:1;display:flex;flex-direction:column;min-height:420px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px 0;">
+          <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);">Live output</div>
+          <a href="#" style="font-size:10.5px;letter-spacing:.04em;">raw ↗</a>
+        </div>
+        <div style="display:flex;gap:4px;padding:10px 16px 0;border-bottom:1px solid rgba(255,255,255,.08);">
+          <div style="display:flex;align-items:center;gap:6px;padding:0 4px 10px;border-bottom:2px solid oklch(75% 0.12 235);font-size:11.5px;">
+            <span style="width:6px;height:6px;border-radius:50%;background:oklch(75% 0.12 235);animation:tbotPulse 2.2s ease-in-out infinite;display:inline-block;"></span>
+            coder
+          </div>
+        </div>
+
+        <div class="tbot-scroll" style="flex:1;overflow-y:auto;padding:14px 20px;display:flex;flex-direction:column;gap:8px;min-height:280px;">
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">system</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">session started · model: claude-3-5-sonnet · cwd: /repo</span></div>
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Implementing branch-selection logic per planner's spec.</span></div>
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);background:#221f1c;border-radius:2px;padding:1px 4px;">Bash</span><span style="overflow-wrap:anywhere;">git log --oneline main -- go.mod</span></div>
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">tool_result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">3 commits touching go.mod since branch point</span></div>
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">The diff conflicts with go.mod changes on main — this needs a judgment call before I proceed.</span></div>
+          <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(75% 0.12 235);">NEED_INFO</span><span style="overflow-wrap:anywhere;">Which branch strategy should I use — rebase onto main or merge? The current diff conflicts with go.mod changes already on main.</span></div>
+          <div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><span style="width:6px;height:6px;border-radius:50%;background:oklch(75% 0.12 235);display:inline-block;"></span><span style="font-size:11px;color:oklch(75% 0.12 235);">paused · waiting for human</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tbot-scroll" style="padding:18px 20px;display:flex;flex-direction:column;gap:22px;max-height:calc(100vh - 106px);overflow-y:auto;">
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:10px;">Live state</div>
+        <div style="border-left:2px solid oklch(68% 0.18 25);background:color-mix(in oklch, oklch(68% 0.18 25) 10%, transparent);padding:6px 10px;font-size:11px;color:oklch(93% 0.012 80);margin-bottom:12px;display:flex;justify-content:space-between;gap:8px;">
+          <span>heartbeat feed unavailable — showing last known values</span>
+          <span style="cursor:pointer;color:oklch(65% 0.012 80);">✕</span>
+        </div>
+        <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:12px;">
+          <div style="color:oklch(65% 0.012 80);">phase</div><div style="color:oklch(75% 0.12 235);">waiting_human</div>
+          <div style="color:oklch(65% 0.012 80);">current agent</div><div>coder (paused)</div>
+          <div style="color:oklch(65% 0.012 80);">loop budget</div><div>tester→coder · 3 left / 5 max</div>
+          <div style="color:oklch(65% 0.012 80);">cost</div><div style="font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;">$0.4120 accounted</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
+          <div style="border:1px solid oklch(75% 0.12 235);border-radius:3px;padding:8px 10px;">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;"><span style="font-weight:600;">coder</span><span style="border:1px solid rgba(255,255,255,.16);border-radius:2px;padding:0 5px;font-size:9.5px;">attempt 1</span></div>
+            <div style="font-size:11px;color:oklch(65% 0.012 80);margin-top:3px;overflow-wrap:anywhere;">NEED_INFO · git log --oneline main · 18 events · paused 12m04s</div>
+          </div>
+        </div>
+        <div style="font-size:10.5px;color:oklch(45% 0.01 80);margin-top:10px;line-height:1.5;">Status lines refresh ~every 48s (heartbeat throttling). Live output above is the real-time surface.</div>
+      </div>
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:8px;">Per-agent history</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+          <thead><tr style="border-bottom:1px solid rgba(255,255,255,.08);">
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">agent</th>
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">status</th>
+            <th style="text-align:right;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">inv.</th>
+            <th style="text-align:right;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">retries</th>
+          </tr></thead>
+          <tbody>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">planner</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">0</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">coder</td><td style="padding:5px 0;"><span style="border:1px solid oklch(75% 0.12 235);color:oklch(75% 0.12 235);border-radius:2px;padding:0 5px;font-size:10px;">running</span></td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">0</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;color:oklch(45% 0.01 80);">critic-1</td><td style="padding:5px 0;color:oklch(45% 0.01 80);">—</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">0</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;color:oklch(45% 0.01 80);">critic-2</td><td style="padding:5px 0;color:oklch(45% 0.01 80);">—</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">0</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;color:oklch(45% 0.01 80);">critic-3</td><td style="padding:5px 0;color:oklch(45% 0.01 80);">—</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">0</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr><td style="padding:5px 0;color:oklch(45% 0.01 80);">tester</td><td style="padding:5px 0;color:oklch(45% 0.01 80);">—</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">0</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:8px;">Artifacts on disk</div>
+        <div style="display:flex;flex-direction:column;gap:5px;font-size:11px;">
+          <a href="#" style="display:flex;justify-content:space-between;color:oklch(93% 0.012 80);text-decoration:none;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px;"><span>transcript-planner.ndjson</span><span style="color:oklch(45% 0.01 80);">31 KB</span></a>
+          <a href="#" style="display:flex;justify-content:space-between;color:oklch(93% 0.012 80);text-decoration:none;"><span>transcript-coder.ndjson</span><span style="color:oklch(45% 0.01 80);">18 KB</span></a>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { answerText: '', status: 'idle' };
+  renderVals() {
+    const { answerText, status } = this.state;
+    const sending = status === 'sending';
+    const sent = status === 'sent';
+    return {
+      answerText,
+      showError: status === 'error',
+      sendLabel: sending ? 'Sending…' : sent ? 'Sent ✓' : 'Send',
+      textareaStyle: {
+        flex: 1, minHeight: '52px', resize: 'vertical',
+        background: '#1b1918', border: '1px solid rgba(255,255,255,.16)', borderRadius: '2px',
+        color: '#e9e4d8', fontFamily: "'IBM Plex Mono', monospace", fontSize: '12.5px',
+        padding: '8px 10px', overflowWrap: 'anywhere'
+      },
+      sendButtonStyle: {
+        border: '1px solid oklch(75% 0.12 235)',
+        color: sent ? '#151413' : 'oklch(75% 0.12 235)',
+        background: sent ? 'oklch(75% 0.12 235)' : 'color-mix(in oklch, oklch(75% 0.12 235) 14%, transparent)',
+        borderRadius: '2px', padding: '0 16px', fontFamily: "'IBM Plex Mono', monospace",
+        fontSize: '12px', letterSpacing: '.04em', textTransform: 'uppercase',
+        cursor: sending ? 'default' : 'pointer', opacity: sending ? .6 : 1, alignSelf: 'stretch'
+      },
+      onAnswerChange: (e) => this.setState({ answerText: e.target.value }),
+      onSend: () => {
+        if (this.state.status === 'sending' || !this.state.answerText.trim()) return;
+        this.setState({ status: 'sending' });
+        setTimeout(() => this.setState({ status: 'sent' }), 900);
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+
+<helmet>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; background: #151413; }
+    * { box-sizing: border-box; }
+    @keyframes tbotPulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
+    a { color: oklch(75% 0.12 235); text-decoration: none; }
+    a:hover { color: oklch(82% 0.1 235); }
+    .row-link:hover { background: rgba(255,255,255,.03); }
+  </style>
+</helmet>
+
+<div style="background:#151413;min-height:100vh;color:oklch(93% 0.012 80);font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:13.5px;">
+
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid rgba(255,255,255,.08);">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-weight:700;letter-spacing:.1em;font-size:13px;">TBOT</span>
+      <span style="color:oklch(45% 0.01 80);font-size:11px;">/ runs</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.08em;color:oklch(45% 0.01 80);">
+      <span style="width:6px;height:6px;border-radius:50%;background:oklch(78% 0.14 85);display:inline-block;animation:tbotPulse 2.2s ease-in-out infinite;"></span>
+      POLLING · 2S
+    </div>
+  </div>
+
+  <div style="padding:22px 24px 10px;">
+    <h1 style="font-size:20px;margin:0;font-weight:600;letter-spacing:-0.01em;">Workflow runs</h1>
+  </div>
+
+  <sc-if value="{{ hasRuns }}" hint-placeholder-val="{{ true }}">
+    <div style="padding:0 24px 40px;">
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+        <thead>
+          <tr style="border-bottom:1px solid rgba(255,255,255,.1);">
+            <th style="text-align:left;padding:8px 10px;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.06em;text-transform:uppercase;">status</th>
+            <th style="text-align:left;padding:8px 10px;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.06em;text-transform:uppercase;">workflow id</th>
+            <th style="text-align:left;padding:8px 10px;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.06em;text-transform:uppercase;">run id</th>
+            <th style="text-align:left;padding:8px 10px;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.06em;text-transform:uppercase;">started</th>
+            <th style="text-align:left;padding:8px 10px;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.06em;text-transform:uppercase;">closed</th>
+          </tr>
+        </thead>
+        <tbody>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(78% 0.14 85);color:oklch(78% 0.14 85);background:color-mix(in oklch, oklch(78% 0.14 85) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;"><span style="width:5px;height:5px;border-radius:50%;background:oklch(78% 0.14 85);animation:tbotPulse 2.2s ease-in-out infinite;"></span>running</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-a1b2c3</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">8f3d2a1c-7e41-4b90-9c22-1a5f6d8e0b3f</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">14:02:11</td>
+            <td style="padding:10px;color:oklch(45% 0.01 80);">—</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;background:color-mix(in oklch, oklch(75% 0.12 235) 6%, transparent);">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(75% 0.12 235);color:oklch(75% 0.12 235);background:color-mix(in oklch, oklch(75% 0.12 235) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;"><span style="width:5px;height:5px;border-radius:50%;background:oklch(75% 0.12 235);animation:tbotPulse 2.2s ease-in-out infinite;"></span>waiting · human</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-c2a9e4</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">c2a9e4f0-3b18-4d5a-8e02-6f1a9c7d4e5b</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">15:41:07</td>
+            <td style="padding:10px;color:oklch(45% 0.01 80);">—</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(68% 0.18 25);color:oklch(68% 0.18 25);background:color-mix(in oklch, oklch(68% 0.18 25) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">failed</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-5d6e1b</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">5d6e1b2a-9f34-4c78-a1e0-3b8d2f6c9a10</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">11:14:02</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">11:38:47</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(75% 0.14 150);color:oklch(75% 0.14 150);background:color-mix(in oklch, oklch(75% 0.14 150) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">completed</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-91fa02</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">91fa0234-6c11-4e2a-9b7d-2a5c8e1f3d90</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">09:02:44</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">09:21:19</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(68% 0.18 25);color:oklch(68% 0.18 25);background:color-mix(in oklch, oklch(68% 0.18 25) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">timed_out</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-77cd41</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">77cd41a8-2e90-4b6c-8f13-9a4d0c7b2e6f</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 09 · 22:10:03</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 10 · 00:10:03</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(65% 0.02 80);color:oklch(65% 0.02 80);background:color-mix(in oklch, oklch(65% 0.02 80) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">canceled</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-3bb810</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">3bb810f4-5d22-4a91-b0e6-1f8c3a9d5b2e</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 09 · 18:45:29</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 09 · 18:47:02</td>
+          </tr>
+
+          <tr class="row-link" style="border-bottom:1px solid rgba(255,255,255,.05);cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(65% 0.02 80);color:oklch(65% 0.02 80);background:color-mix(in oklch, oklch(65% 0.02 80) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">terminated</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-e40912</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">e40912b6-8a44-4f0d-9c31-7b2e5d8a1c4f</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 08 · 14:02:55</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 08 · 14:05:10</td>
+          </tr>
+
+          <tr class="row-link" style="cursor:pointer;">
+            <td style="padding:10px;"><span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(65% 0.02 80);color:oklch(65% 0.02 80);background:color-mix(in oklch, oklch(65% 0.02 80) 14%, transparent);border-radius:3px;padding:2px 8px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;">continued_as_new</span></td>
+            <td style="padding:10px;overflow-wrap:anywhere;">example-workflow-2a7c65</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">2a7c6503-1b76-4d8e-a209-4c6f8a3e7b1d</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 08 · 08:30:00</td>
+            <td style="padding:10px;color:oklch(65% 0.012 80);white-space:nowrap;">Aug 08 · 09:00:00</td>
+          </tr>
+
+        </tbody>
+      </table>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isEmpty }}" hint-placeholder-val="{{ false }}">
+    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:120px 24px;color:oklch(45% 0.01 80);text-align:center;">
+      <div style="font-size:13px;">No runs yet — start one with <code style="color:oklch(65% 0.012 80);background:#1b1918;padding:2px 6px;border-radius:2px;">make run-example</code></div>
+    </div>
+  </sc-if>
+
+  <div style="position:fixed;bottom:16px;right:20px;">
+    <button onclick="{{ toggleEmpty }}" style="background:transparent;border:1px solid rgba(255,255,255,.14);color:oklch(45% 0.01 80);font-family:'IBM Plex Mono',monospace;font-size:10.5px;padding:5px 10px;border-radius:2px;cursor:pointer;">{{ toggleLabel }}</button>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { empty: false };
+  renderVals() {
+    const empty = this.state.empty;
+    return {
+      hasRuns: !empty,
+      isEmpty: empty,
+      toggleLabel: empty ? 'show example runs' : 'preview empty state',
+      toggleEmpty: () => this.setState({ empty: !this.state.empty })
+    };
+  }
+}
+</script>
+</body>
+</html>

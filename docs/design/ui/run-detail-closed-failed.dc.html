@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+
+<helmet>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; background: #151413; }
+    * { box-sizing: border-box; }
+    @keyframes tbotPulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
+    @keyframes tbotBlink { 0%,100% { opacity: 1; } 50% { opacity: 0; } }
+    .tbot-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+    .tbot-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); }
+    .tbot-scroll::-webkit-scrollbar-track { background: transparent; }
+    a { color: oklch(75% 0.12 235); }
+    a:hover { color: oklch(82% 0.1 235); }
+  </style>
+</helmet>
+
+<div style="background:#151413;min-height:100vh;color:oklch(93% 0.012 80);font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:13.5px;">
+
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid rgba(255,255,255,.08);">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-weight:700;letter-spacing:.1em;font-size:13px;">TBOT</span>
+      <span style="color:oklch(45% 0.01 80);font-size:11px;">/ run detail</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.08em;color:oklch(45% 0.01 80);">
+      <span style="width:6px;height:6px;border-radius:50%;background:oklch(78% 0.14 85);display:inline-block;animation:tbotPulse 2.2s ease-in-out infinite;"></span>
+      POLLING · 2S
+    </div>
+  </div>
+
+  <div style="padding:18px 24px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:baseline;gap:22px;flex-wrap:wrap;">
+    <h1 style="font-size:22px;margin:0;font-weight:600;letter-spacing:-0.01em;">example-workflow-a1b2c3</h1>
+    <span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(68% 0.18 25);color:oklch(68% 0.18 25);background:color-mix(in oklch, oklch(68% 0.18 25) 14%, transparent);border-radius:3px;padding:3px 9px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;">
+      <span style="width:6px;height:6px;border-radius:50%;background:oklch(68% 0.18 25);display:inline-block;"></span>
+      Failed
+    </span>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">run <span style="color:oklch(93% 0.012 80);">5d6e1b2a-9f34-4c78-a1e0-3b8d2f6c9a10</span></div>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">started <span style="color:oklch(93% 0.012 80);">11:14:02</span></div>
+    <div style="font-size:12px;color:oklch(65% 0.012 80);">closed <span style="color:oklch(93% 0.012 80);">11:38:47</span></div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 380px;">
+
+    <div style="border-right:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;">
+
+      <div style="border-bottom:1px solid rgba(255,255,255,.08);padding:16px 20px 18px;">
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:12px;">Workflow graph</div>
+        <div class="tbot-scroll" style="overflow-x:auto;">
+          <svg width="960" height="430" viewBox="0 0 960 430" style="display:block;min-width:960px;">
+            <defs>
+              <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" style="fill:oklch(65% 0.012 80)"></path>
+              </marker>
+              <marker id="arrowFailure" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" style="fill:oklch(68% 0.18 25)"></path>
+              </marker>
+            </defs>
+
+            <line x1="10" y1="210" x2="35" y2="210" style="stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></line>
+            <line x1="135" y1="210" x2="175" y2="210" style="stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></line>
+
+            <path d="M305,210 C360,210 360,80 415,80" style="fill:none;stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></path>
+            <line x1="305" y1="210" x2="415" y2="210" style="stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></line>
+            <path d="M305,210 C360,210 360,340 415,340" style="fill:none;stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></path>
+
+            <path d="M545,80 C600,80 600,210 655,210" style="fill:none;stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></path>
+            <line x1="545" y1="210" x2="655" y2="210" style="stroke:oklch(68% 0.18 25);stroke-width:1.5" marker-end="url(#arrowFailure)"></line>
+            <path d="M545,340 C600,340 600,210 655,210" style="fill:none;stroke:oklch(65% 0.012 80);stroke-width:1.5" marker-end="url(#arrowMuted)"></path>
+
+            <line x1="785" y1="210" x2="835" y2="210" style="stroke:oklch(68% 0.18 25);stroke-width:2" marker-end="url(#arrowFailure)"></line>
+
+            <path d="M718,236 C718,400 242,400 242,236" style="fill:none;stroke:oklch(75% 0.15 55);stroke-width:1.5;stroke-dasharray:6 4" marker-end="url(#arrowMuted)"></path>
+
+            <foreignObject x="330" y="140" width="140" height="30"><div style="font-size:9.5px;letter-spacing:.04em;color:oklch(45% 0.01 80);text-align:center;">fan-out ·3</div></foreignObject>
+            <foreignObject x="585" y="176" width="80" height="24"><div style="font-size:9.5px;letter-spacing:.04em;color:oklch(45% 0.01 80);text-align:center;">join</div></foreignObject>
+            <foreignObject x="360" y="378" width="240" height="30"><div style="font-size:9.5px;letter-spacing:.05em;color:oklch(75% 0.15 55);text-align:center;border:1px solid oklch(75% 0.15 55);border-radius:3px;padding:2px 6px;display:inline-block;background:color-mix(in oklch, oklch(75% 0.15 55) 12%, #1b1918);">BUG_DETECTED · ×2 · 0 left</div></foreignObject>
+
+            <foreignObject x="5" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.14 150);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.14 150) 10%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">planner</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="175" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.14 150);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.14 150) 10%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">coder</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="415" y="54" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.14 150);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.14 150) 10%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">critic-1</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">cursor-cli</div></div></foreignObject>
+
+            <foreignObject x="415" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(68% 0.18 25);border-radius:3px;background:color-mix(in oklch, oklch(68% 0.18 25) 12%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">critic-2</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">cursor-cli</div></div></foreignObject>
+
+            <foreignObject x="415" y="314" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(75% 0.14 150);border-radius:3px;background:color-mix(in oklch, oklch(75% 0.14 150) 10%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">critic-3</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="655" y="184" width="130" height="52"><div style="width:120px;height:52px;border:1.5px solid oklch(68% 0.18 25);border-radius:3px;background:color-mix(in oklch, oklch(68% 0.18 25) 12%, #1b1918);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;"><div style="font-size:12.5px;font-weight:600;">tester</div><div style="font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(65% 0.012 80);">claude-code</div></div></foreignObject>
+
+            <foreignObject x="840" y="180" width="60" height="60"><div style="width:60px;height:60px;border-radius:50%;border:2px solid oklch(68% 0.18 25);box-shadow:0 0 0 4px #151413, 0 0 0 5px color-mix(in oklch, oklch(68% 0.18 25) 50%, transparent);display:flex;align-items:center;justify-content:center;font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:oklch(68% 0.18 25);">end</div></foreignObject>
+          </svg>
+        </div>
+      </div>
+
+      <div style="flex:1;display:flex;flex-direction:column;min-height:420px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px 0;">
+          <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);">Live output</div>
+          <a href="#" style="font-size:10.5px;letter-spacing:.04em;">raw ↗</a>
+        </div>
+        <div style="display:flex;gap:4px;padding:10px 16px 0;border-bottom:1px solid rgba(255,255,255,.08);">
+          <button onclick="{{ selectPlanner }}" style="{{ tabPlannerStyle }}">planner</button>
+          <button onclick="{{ selectCoder }}" style="{{ tabCoderStyle }}">coder</button>
+          <button onclick="{{ selectC2 }}" style="{{ tabC2Style }}">critic-2</button>
+          <button onclick="{{ selectTester }}" style="{{ tabTesterStyle }}">tester</button>
+        </div>
+
+        <div class="tbot-scroll" style="flex:1;overflow-y:auto;padding:14px 20px;display:flex;flex-direction:column;gap:8px;min-height:280px;">
+          <sc-if value="{{ isPlanner }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">system</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">session started · model: claude-3-5-sonnet · cwd: /repo</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Drafting implementation plan for the branch-selection feature.</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(75% 0.14 150);">result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">completed · $0.2210 · 41.2s</span></div>
+            <div style="font-size:11px;color:oklch(45% 0.01 80);margin-top:4px;">— ended —</div>
+          </sc-if>
+          <sc-if value="{{ isCoder }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">system</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">session started · model: claude-3-5-sonnet · cwd: /repo</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);background:#221f1c;border-radius:2px;padding:1px 4px;">Edit</span><span style="overflow-wrap:anywhere;">internal/workflow/run.go</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Re-applying fix after critic-2 flagged an unhandled retry error path.</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(75% 0.14 150);">result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">completed · $0.9840 · 2m03s · attempt 2</span></div>
+            <div style="font-size:11px;color:oklch(45% 0.01 80);margin-top:4px;">— ended —</div>
+          </sc-if>
+          <sc-if value="{{ isC2 }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">system</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">session started · model: claude-3-5-sonnet · cwd: /repo</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Reviewing coder's diff for correctness and test coverage before approving.</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);background:#221f1c;border-radius:2px;padding:1px 4px;">Bash</span><span style="overflow-wrap:anywhere;">go test ./... -run TestWorkflow -v</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Found an unhandled error path in the retry logic — recommending changes before this merges.</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(68% 0.18 25);">result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">failed · $0.6120 · 1m22s</span></div>
+            <div style="font-size:11px;color:oklch(45% 0.01 80);margin-top:4px;">— ended —</div>
+          </sc-if>
+          <sc-if value="{{ isTester }}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">system</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">session started · model: claude-3-5-sonnet · cwd: /repo</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);background:#221f1c;border-radius:2px;padding:1px 4px;">Bash</span><span style="overflow-wrap:anywhere;">go test ./... -race -count=1</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(65% 0.012 80);">tool_result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">--- FAIL: TestRetryBudget/exhausted (0.31s)&#10;    run_test.go:118: expected escalation, got nil error</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(93% 0.012 80);">assistant</span><span style="overflow-wrap:anywhere;">Persistent failure after 2 retry loops through coder — reporting BUG_DETECTED is no longer productive, escalating as failed.</span></div>
+            <div style="display:flex;gap:10px;"><span style="flex-shrink:0;width:80px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:oklch(68% 0.18 25);">result</span><span style="overflow-wrap:anywhere;color:oklch(65% 0.012 80);">failed · $1.4130 · 3m11s</span></div>
+            <div style="font-size:11px;color:oklch(45% 0.01 80);margin-top:4px;">— ended —</div>
+          </sc-if>
+        </div>
+      </div>
+    </div>
+
+    <div class="tbot-scroll" style="padding:18px 20px;display:flex;flex-direction:column;gap:22px;max-height:calc(100vh - 106px);overflow-y:auto;">
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:10px;">Result</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;border:1px solid oklch(68% 0.18 25);color:oklch(68% 0.18 25);background:color-mix(in oklch, oklch(68% 0.18 25) 14%, transparent);border-radius:3px;padding:3px 9px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;">Failed</span>
+        </div>
+        <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:12px;">
+          <div style="color:oklch(65% 0.012 80);">final agent</div><div>tester</div>
+          <div style="color:oklch(65% 0.012 80);">final status</div><div style="color:oklch(68% 0.18 25);">FAILED</div>
+          <div style="color:oklch(65% 0.012 80);">cost</div><div style="font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;">$4.2210 accounted</div>
+        </div>
+        <div style="font-size:12px;line-height:1.6;color:oklch(93% 0.012 80);margin-top:10px;overflow-wrap:anywhere;border-top:1px solid rgba(255,255,255,.08);padding-top:10px;">tester reported persistent failures after 2 retry loops through coder; validation could not pass <code>go test ./...</code>. See the critic-2 branch for diagnostic notes on the retry-budget error path.</div>
+        <div style="margin-top:12px;">
+          <div style="font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:6px;">Artifacts</div>
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+            <div style="overflow-wrap:anywhere;"><span style="color:oklch(45% 0.01 80);">branch ·</span> tbot/5d6e1b/coder</div>
+            <div style="overflow-wrap:anywhere;"><span style="color:oklch(45% 0.01 80);">branch ·</span> tbot/5d6e1b/critic-2</div>
+            <div style="overflow-wrap:anywhere;"><span style="color:oklch(45% 0.01 80);">branch ·</span> tbot/5d6e1b/tester</div>
+            <div style="overflow-wrap:anywhere;"><span style="color:oklch(45% 0.01 80);">file ·</span> report.md</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:8px;">Per-agent history</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+          <thead><tr style="border-bottom:1px solid rgba(255,255,255,.08);">
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">agent</th>
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">status</th>
+            <th style="text-align:right;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">inv.</th>
+            <th style="text-align:right;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">retries</th>
+          </tr></thead>
+          <tbody>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">planner</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">0</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">coder</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">2</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">2</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">critic-1</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">critic-2</td><td style="padding:5px 0;color:oklch(68% 0.18 25);">failed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">critic-3</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">1</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+            <tr><td style="padding:5px 0;">tester</td><td style="padding:5px 0;color:oklch(68% 0.18 25);">failed</td><td style="padding:5px 0;text-align:right;font-variant-numeric:tabular-nums;">2</td><td style="padding:5px 0;text-align:right;color:oklch(45% 0.01 80);">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:8px;">Fan-out branches · round 1</div>
+        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+          <thead><tr style="border-bottom:1px solid rgba(255,255,255,.08);">
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">branch</th>
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">status</th>
+            <th style="text-align:left;padding:4px 0;font-weight:500;color:oklch(45% 0.01 80);font-size:10px;letter-spacing:.05em;text-transform:uppercase;">message</th>
+          </tr></thead>
+          <tbody>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">critic-1</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">no issues found</td></tr>
+            <tr style="border-bottom:1px solid rgba(255,255,255,.05);"><td style="padding:5px 0;">critic-2</td><td style="padding:5px 0;color:oklch(68% 0.18 25);">failed</td><td style="padding:5px 0;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">found unhandled error path in retry logic</td></tr>
+            <tr><td style="padding:5px 0;">critic-3</td><td style="padding:5px 0;color:oklch(75% 0.14 150);">completed</td><td style="padding:5px 0;color:oklch(65% 0.012 80);overflow-wrap:anywhere;">approved with minor nit on naming</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:oklch(45% 0.01 80);margin-bottom:8px;">Artifacts on disk</div>
+        <div style="display:flex;flex-direction:column;gap:5px;font-size:11px;">
+          <a href="#" style="display:flex;justify-content:space-between;color:oklch(93% 0.012 80);text-decoration:none;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px;"><span>report.md</span><span style="color:oklch(45% 0.01 80);">4 KB · 11:38</span></a>
+          <a href="#" style="display:flex;justify-content:space-between;color:oklch(93% 0.012 80);text-decoration:none;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px;"><span>transcript-tester.ndjson</span><span style="color:oklch(45% 0.01 80);">51 KB · 11:38</span></a>
+          <a href="#" style="display:flex;justify-content:space-between;color:oklch(93% 0.012 80);text-decoration:none;"><span>transcript-critic-2.ndjson</span><span style="color:oklch(45% 0.01 80);">17 KB · 11:24</span></a>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { tab: 'tester' };
+  tabStyle(active) {
+    return {
+      display: 'flex', alignItems: 'center', gap: '6px',
+      background: 'transparent', border: 'none', cursor: 'pointer',
+      color: active ? '#e9e4d8' : 'oklch(45% 0.01 80)',
+      borderBottom: active ? '2px solid oklch(68% 0.18 25)' : '2px solid transparent',
+      padding: '0 4px 10px', fontFamily: "'IBM Plex Mono', monospace",
+      fontSize: '11.5px', letterSpacing: '.02em'
+    };
+  }
+  renderVals() {
+    const tab = this.state.tab;
+    return {
+      isPlanner: tab === 'planner', isCoder: tab === 'coder', isC2: tab === 'critic-2', isTester: tab === 'tester',
+      tabPlannerStyle: this.tabStyle(tab === 'planner'),
+      tabCoderStyle: this.tabStyle(tab === 'coder'),
+      tabC2Style: this.tabStyle(tab === 'critic-2'),
+      tabTesterStyle: this.tabStyle(tab === 'tester'),
+      selectPlanner: () => this.setState({ tab: 'planner' }),
+      selectCoder: () => this.setState({ tab: 'coder' }),
+      selectC2: () => this.setState({ tab: 'critic-2' }),
+      selectTester: () => this.setState({ tab: 'tester' })
+    };
+  }
+}
+</script>
+</body>
+</html>

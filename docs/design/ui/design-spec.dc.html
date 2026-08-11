@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+
+<helmet>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; }
+    doc-page:not(:defined) { visibility: hidden; }
+    .spec h1, .spec h2, .spec h3 { font-family: 'IBM Plex Mono', monospace; letter-spacing: -0.01em; }
+    .spec { font-family: 'IBM Plex Sans', sans-serif; color: #1c1a17; }
+    .spec table { border-collapse: collapse; width: 100%; }
+    .spec th, .spec td { border: 1px solid #d8d2c8; padding: 6px 10px; font-size: 12.5px; text-align: left; vertical-align: top; }
+    .spec th { background: #f1ede4; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .spec code, .spec pre { font-family: 'IBM Plex Mono', monospace; }
+    .spec pre { background: #17140f; color: #e9e2d3; padding: 14px 16px; font-size: 11.5px; line-height: 1.6; overflow-x: auto; border-radius: 2px; break-inside: avoid; }
+    .spec .swatch-row { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0 16px; }
+    .spec .swatch { width: 108px; break-inside: avoid; }
+    .spec .swatch .chip { height: 44px; border: 1px solid #d8d2c8; margin-bottom: 4px; }
+    .spec .swatch .label { font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; line-height: 1.4; color: #4a453d; }
+    .spec .tag { display: inline-block; font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; border: 1px solid #b8b09e; padding: 1px 6px; border-radius: 2px; color: #5c5648; margin-right: 4px; }
+    .spec .callout { border-left: 3px solid #b8862f; background: #f6f0e2; padding: 10px 14px; font-size: 12.5px; margin: 12px 0; break-inside: avoid; }
+    .spec .cols2 { columns: 2; column-gap: 28px; }
+    .spec ul, .spec ol { padding-left: 20px; }
+    .spec li { margin-bottom: 4px; }
+    .spec .kv { display: grid; grid-template-columns: 160px 1fr; gap: 4px 12px; font-size: 12.5px; margin: 10px 0 18px; }
+    .spec .kv dt { font-family: 'IBM Plex Mono', monospace; color: #5c5648; }
+    .spec hr { border: none; border-top: 1px solid #d8d2c8; margin: 28px 0; }
+  </style>
+  <script src="./doc-page.js"></script>
+</helmet>
+<doc-page margin="0.85in">
+<div class="spec">
+
+<p class="tag">tbot</p>
+<h1 style="font-size:30px;margin:6px 0 2px;">Design Spec — Operator Dashboard</h1>
+<p style="font-size:12.5px;color:#5c5648;margin-top:0;">Run list + run detail · React/TypeScript rebuild · v1</p>
+
+<hr/>
+
+<h2 style="font-size:17px;">1 · Design direction</h2>
+<p>tbot's UI is a single-operator instrument panel, not a web app — it sits on a second monitor and is read peripherally, in glances, for hours. The direction keeps the existing terminal soul (near-black warm ground, monospace type, gold running-state accent, outlined pills) but sharpens it toward a <strong>mission-control / test-bench</strong> register: hairline rules become deliberate panel dividers, micro-labels get corner tick marks like an oscilloscope bezel, numbers get tabular figures so columns never jitter, and every status color is drawn from one disciplined OKLCH family so a glance across the room reads state, not decoration. Nothing moves unless a state actually changed — motion is a signal, not texture.</p>
+<div class="kv">
+<dt>Moodboard</dt><dd>Avionics / flight-deck annunciator panels — status via color + label, never icon-only</dd>
+<dt></dt><dd>Oscilloscope &amp; lab-instrument bezels — tick marks, hairline dividers, amber-on-black</dd>
+<dt></dt><dd>Terminal multiplexers (tmux/htop) — dense tabular data, monospace, no chrome</dd>
+<dt></dt><dd>Temporal's own Web UI — the closest functional cousin; we diverge in density and in giving the graph and live output primary real estate instead of tabs</dd>
+</div>
+
+<h2 style="font-size:17px;">2 · Design tokens</h2>
+<h3 style="font-size:13.5px;">Color — ground &amp; ink</h3>
+<div class="swatch-row">
+<div class="swatch"><div class="chip" style="background:#151413"></div><div class="label">--ground<br/>#151413</div></div>
+<div class="swatch"><div class="chip" style="background:#1b1918"></div><div class="label">--surface<br/>#1b1918</div></div>
+<div class="swatch"><div class="chip" style="background:#221f1c"></div><div class="label">--surface-raised<br/>#221f1c</div></div>
+<div class="swatch"><div class="chip" style="background:#e9e4d8"></div><div class="label">--ink<br/>oklch(93% .012 80)</div></div>
+<div class="swatch"><div class="chip" style="background:oklch(65% 0.012 80)"></div><div class="label">--ink-muted<br/>oklch(65% .012 80)</div></div>
+</div>
+
+<h3 style="font-size:13.5px;">Color — status semantics (one OKLCH family, hue varies)</h3>
+<div class="swatch-row">
+<div class="swatch"><div class="chip" style="background:#dba75a"></div><div class="label">--running<br/>oklch(78% .14 85)<br/>running, in-progress</div></div>
+<div class="swatch"><div class="chip" style="background:#7fbf8f"></div><div class="label">--success<br/>oklch(75% .14 150)<br/>completed, TESTED</div></div>
+<div class="swatch"><div class="chip" style="background:#d97a63"></div><div class="label">--failure<br/>oklch(68% .18 25)<br/>failed, terminated, timed_out</div></div>
+<div class="swatch"><div class="chip" style="background:#8fb6de"></div><div class="label">--waiting<br/>oklch(75% .12 235)<br/>waiting_human, NEED_INFO</div></div>
+<div class="swatch"><div class="chip" style="background:#dd9f5e"></div><div class="label">--warning<br/>oklch(75% .15 55)<br/>BUG_DETECTED, ESCALATED</div></div>
+<div class="swatch"><div class="chip" style="background:#8f887a"></div><div class="label">--idle<br/>oklch(65% .02 80)<br/>canceled, done, unknown</div></div>
+</div>
+<p style="font-size:12px;color:#5c5648;">Each status color is used identically everywhere: pill outline+text, graph node border+tint, graph edge stroke, live-output tab dot. One vocabulary, no per-component reinterpretation. Unknown/config-defined agent statuses fall back to <code>--idle</code> with the raw string preserved as the label — never invented color.</p>
+
+<h3 style="font-size:13.5px;">Type</h3>
+<p>Primary: <strong>IBM Plex Mono</strong> — all chrome, labels, tables, numbers, code/tool names (tabular figures on). Secondary: <strong>IBM Plex Sans</strong> — long-form prose only (result messages, assistant transcript text) where monospace hurts reading at length. Both self-host cleanly (open license, no CDN dependency at runtime — vendor the woff2 files into the Go binary's embedded assets).</p>
+<table>
+<thead><tr><th>Token</th><th>Size / weight</th><th>Use</th></tr></thead>
+<tbody>
+<tr><td>--text-2xs</td><td>10px / 600, +.08em tracking, uppercase</td><td>micro-labels, section eyebrows</td></tr>
+<tr><td>--text-xs</td><td>11px / 500</td><td>pill text, table headers, edge labels</td></tr>
+<tr><td>--text-sm</td><td>12.5px / 400</td><td>table body, status lines</td></tr>
+<tr><td>--text-base</td><td>13.5px / 400</td><td>default body / transcript rows</td></tr>
+<tr><td>--text-md</td><td>15px / 500</td><td>panel titles</td></tr>
+<tr><td>--text-lg</td><td>19px / 600</td><td>node labels, cost figure</td></tr>
+<tr><td>--text-xl</td><td>24px / 600</td><td>workflow ID (header)</td></tr>
+</tbody>
+</table>
+
+<h3 style="font-size:13.5px;">Spacing, radius, border, motion</h3>
+<div class="kv">
+<dt>Spacing scale</dt><dd>4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48px — 4px base grid, dense by default</dd>
+<dt>Radius</dt><dd>2px default (buttons, inputs), 3px pills/cards, 0 on panels — sharp, instrument-panel, never pill-shaped containers</dd>
+<dt>Border</dt><dd>1px hairline <code>rgba(255,255,255,.08)</code> default panel dividers; 1.5px <code>rgba(255,255,255,.16)</code> for focus/active; 1px dashed for loop edges and unreported/placeholder states</dd>
+<dt>Motion — does animate</dt><dd>active-node pulse (opacity 1↔.55, 2.2s ease-in-out infinite, only while truly in-flight); status-color crossfade on change (180ms); new-row slide-in in live output (120ms, transform only); answer-panel appear (160ms height+opacity)</dd>
+<dt>Motion — never animates</dt><dd>table row reordering, graph node position, polling refresh itself (no flash-on-poll), scroll position, tab selection, textarea content</dd>
+</div>
+
+<pre>:root {
+  --ground: #151413;
+  --surface: #1b1918;
+  --surface-raised: #221f1c;
+  --border: rgba(255,255,255,.08);
+  --border-strong: rgba(255,255,255,.16);
+  --ink: oklch(93% 0.012 80);
+  --ink-muted: oklch(65% 0.012 80);
+  --ink-faint: oklch(45% 0.01 80);
+
+  --running: oklch(78% 0.14 85);
+  --success: oklch(75% 0.14 150);
+  --failure: oklch(68% 0.18 25);
+  --waiting: oklch(75% 0.12 235);
+  --warning: oklch(75% 0.15 55);
+  --idle: oklch(65% 0.02 80);
+
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+
+  --text-2xs: 10px; --text-xs: 11px; --text-sm: 12.5px; --text-base: 13.5px;
+  --text-md: 15px; --text-lg: 19px; --text-xl: 24px;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
+
+  --radius-sm: 2px; --radius-md: 3px;
+}</pre>
+
+<h2 style="font-size:17px;">3 · Layout system — run detail</h2>
+<p>Primary panes (graph, live output) get the pixels; metadata is a secondary rail — this is the "glance from across the room, then focus" test: state color on the graph and the answer banner must read at a distance, and the rail exists so the operator doesn't have to scroll to check a number.</p>
+<div class="kv">
+<dt>Row 1</dt><dd>Header — full width, fixed height. Workflow ID, status pill, run ID, started/closed timestamps.</dd>
+<dt>Row 2 (conditional)</dt><dd>Answer panel — full-width sticky banner directly under the header, rendered only when phase is <code>waiting_human</code>/<code>waiting_signal</code>. Occupies zero height and zero DOM when absent — no reserved placeholder, so nothing reflows into empty space and nothing pops in unexpectedly except this one true event. Because it's a top-level sticky row (not nested inside the poll-refreshed rail), remounting the rail below it on each 2s poll never touches this panel's textarea — content-preserving by construction, not by extra state-diffing logic.</dd>
+<dt>Row 3 — body</dt><dd>Two-column grid, <code>grid-template-columns: 1fr 380px</code></dd>
+</div>
+<div class="cols2">
+<p><strong>Main column (left, ~fr):</strong> Graph panel on top (fixed 420–480px, own scroll/zoom, never shrinks below legibility), Live output panel below filling remaining height (flex:1, min 420px) — this is the real-time surface, so it gets the most stable, most vertical room.</p>
+<p><strong>Rail (right, 380px, independent scroll):</strong> Live state panel → per-agent history → fan-out branch results → result panel (closed only) → artifacts list. Each is a self-contained bordered block; a data-source failure collapses only its own block into an inline error strip, the rest of the rail is unaffected.</p>
+</div>
+<p>Reflow rules: fan-out branch table appears/disappears as a rail block (adds/removes height, never shifts the graph or output panes). Closed runs swap the live-state block for the result block in the same rail slot — same width, same position, so eyes don't hunt. Below ~1100px the two-column body collapses to a single column, rail moves under the main column, in the same top-to-bottom priority order.</p>
+
+<h2 style="font-size:17px;">4 · Component inventory</h2>
+
+<h3 style="font-size:13.5px;">Status pill</h3>
+<p>Outlined chip, 1px border + text in the status color, transparent fill, background tints <code>color-mix(in oklch, var(--status) 14%, transparent)</code> only. Uppercase, <code>--text-xs</code>, tabular. Unknown status → <code>--idle</code> border/text, label shown verbatim.</p>
+
+<h3 style="font-size:13.5px;">Graph node</h3>
+<div class="kv">
+<dt>Idle/未run</dt><dd>hairline border, ink-muted text, no fill</dd>
+<dt>Active (running)</dt><dd>border + label in --running, pulse animation, soft glow via box-shadow (blurred, low-opacity --running)</dd>
+<dt>Fan-out, all branches</dt><dd>every in-flight branch node pulses simultaneously — no single "selected" dimming of the others</dd>
+<dt>Completed by status</dt><dd>solid 1.5px border in that status's color, tint fill, pulse stops</dd>
+<dt>Human node</dt><dd>diamond silhouette (CSS transform, not SVG art), tints --waiting when a run is parked on it</dd>
+<dt>End node</dt><dd>double-ring circle; closed runs draw the final edge into it in the outcome color</dd>
+<dt>Wildcard (*)</dt><dd>dashed hairline border, ink-faint, always idle-styled (a catch-all, never "active" itself)</dd>
+</div>
+
+<h3 style="font-size:13.5px;">Graph edge</h3>
+<div class="kv">
+<dt>Default</dt><dd>1px solid ink-faint line, arrowhead, small label chip (status name) at midpoint</dd>
+<dt>Loop</dt><dd>distinct curved return path (routed below/beside the straight edges, never overlapping), dashed, label shows "×N · M left" where N = traversals so far, M = budget remaining; remaining budget reaching 0 tints the edge --warning</dd>
+<dt>Fan-out</dt><dd>one source edge splits into N edges via a small junction node; join edges converge the same way into the next agent</dd>
+<dt>Wait/signal</dt><dd>label gains a secondary line: "wait 90s" or "signal: approve"; waiting-on-human tints the human edge --waiting and pulses it, same rule as an active node</dd>
+</div>
+
+<h3 style="font-size:13.5px;">Live output row</h3>
+<p>Tag chip (monospace, colored by kind: tool names get --ink on --surface-raised, <code>result</code> gets its status color, <code>rate limit</code> gets --warning, <code>raw</code> gets --idle) + text, wraps anywhere (hostile content: 50KB unbroken token must wrap mid-token — <code>overflow-wrap: anywhere</code>, never <code>white-space: nowrap</code>). All agent-authored text rendered as plain text nodes, never <code>dangerouslySetInnerHTML</code>/markdown-parsed.</p>
+
+<h3 style="font-size:13.5px;">Agent status line (rail)</h3>
+<div class="kv">
+<dt>Normal</dt><dd>agent name · last action digest · event count · elapsed · attempt 1</dd>
+<dt>Retrying (attempt&gt;1)</dt><dd>attempt badge switches to solid --warning fill, not outline — a paid retry must be the loudest thing in its row</dd>
+<dt>Stale (&gt;90s no heartbeat)</dt><dd>row dims slightly, adds a small --idle "no heartbeat 3m" marker; does not imply failure, only staleness</dd>
+<dt>Cost unknown vs zero</dt><dd>unreported cost renders the literal text "cost unknown" in ink-faint italic-less mono — never "$0.00"; a reported zero renders "$0.0000"</dd>
+</div>
+
+<h3 style="font-size:13.5px;">Answer panel</h3>
+<div class="kv">
+<dt>Idle</dt><dd>--waiting border, question text, textarea, Send button enabled once non-empty</dd>
+<dt>Sending</dt><dd>Send disabled + inline spinner-less "Sending…" label (no spinner icon — text only, consistent with the rest of the system)</dd>
+<dt>Sent</dt><dd>panel collapses to a compact --success confirmation strip for ~3s then the panel unmounts (phase will have moved on)</dd>
+<dt>Error</dt><dd>--failure inline message under the textarea, text and draft preserved, Send re-enabled</dd>
+</div>
+<p>The textarea's value lives in local component state keyed by run ID, never re-initialized from poll data — polling updates phase/question text only, so a half-typed answer survives every refresh untouched.</p>
+
+<h3 style="font-size:13.5px;">Tables &amp; error banners</h3>
+<p>Tables: sticky header row, tabular-nums, zebra via 2% ink-on-surface not color. Error banner: inline strip at the top of whichever block's data source failed, --failure border-left, dismissible (dismiss hides until next poll surfaces a fresh error), never blocks the rest of the page.</p>
+
+<h2 style="font-size:17px;">5 · Screen specs</h2>
+<h3 style="font-size:13.5px;">Run list</h3>
+<p>Single dense table: status pill · workflow ID · run ID (mono, truncated middle with title attr) · started · closed. Newest first. Row click → run detail. Empty state: centered, mono, "No runs yet — start one with <code>make run-example</code>". Updates in place on 2s poll — no row-mount flash, only text/pill diff.</p>
+<h3 style="font-size:13.5px;">Run detail — states</h3>
+<div class="kv">
+<dt>running + fan-out</dt><dd>graph shows coder forked into 3 pulsing critic branches joining at tester; rail shows live state (phase: running), per-agent history, fan-out branch results table (partial, in-flight rows show running pill), no answer/result panel</dd>
+<dt>waiting on human</dt><dd>answer banner pinned under header; graph highlights the human node + edge in --waiting, pulsing; live state phase reads "waiting_human"; agent that raised NEED_INFO shown paused, not failed</dd>
+<dt>closed — failed</dt><dd>no answer panel, no pulse anywhere; final edge into End drawn --failure; rail swaps live-state for result panel (outcome FAILED, final agent, cost, multi-line message, artifact list); history table's failing agent row shows --failure pill and its retry count</dd>
+</div>
+
+<p style="margin-top:32px;color:#8a8474;font-size:11px;">See the accompanying HTML mockups for run list, run detail (running + fan-out), run detail (waiting on human), and run detail (closed — failed) built to these tokens.</p>
+
+</div>
+</doc-page>
+
+</x-dc>
+</body>
+</html>
