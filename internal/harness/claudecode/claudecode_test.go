@@ -482,3 +482,60 @@ func TestRun_Arguments_Resume(t *testing.T) {
 		}
 	}
 }
+
+// TestRun_Arguments_Model asserts a non-empty Model appends exactly
+// "--model <model>" after the always-on flags, and that it composes with a
+// resume rather than replacing it.
+func TestRun_Arguments_Model(t *testing.T) {
+	base := []string{"-p", "implement fizzbuzz", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"}
+
+	tests := []struct {
+		name string
+		req  harness.RunRequest
+		want []string
+	}{
+		{
+			name: "model only",
+			req:  harness.RunRequest{Prompt: "implement fizzbuzz", Model: "opus"},
+			want: append(append([]string{}, base...), "--model", "opus"),
+		},
+		{
+			name: "model with resume",
+			req:  harness.RunRequest{Prompt: "implement fizzbuzz", Model: "claude-sonnet-5", SessionID: "sess-1"},
+			want: append(append([]string{}, base...), "--model", "claude-sonnet-5", "--resume", "sess-1"),
+		},
+		{
+			// The pre-model argv, byte for byte: an empty Model must leave
+			// the flag off entirely, not pass an empty value.
+			name: "empty model omits the flag",
+			req:  harness.RunRequest{Prompt: "implement fizzbuzz"},
+			want: base,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			argvFile := filepath.Join(dir, "argv.txt")
+			script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\necho '{}'\n", argvFile)
+			bin := writeFakeBinary(t, script)
+
+			if _, err := New(bin).Run(context.Background(), tt.req); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			data, err := os.ReadFile(argvFile)
+			if err != nil {
+				t.Fatalf("read argv file: %v", err)
+			}
+			got := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			if len(got) != len(tt.want) {
+				t.Fatalf("argv = %q, want %q", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("argv[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}

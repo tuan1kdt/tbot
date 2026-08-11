@@ -871,3 +871,31 @@ func TestRunAgent_HeartbeatCarriesDigest(t *testing.T) {
 		t.Errorf("ElapsedSec = %d, want >= 0", hb.ElapsedSec)
 	}
 }
+
+// TestRunAgent_ForwardsModel asserts the config's per-agent model reaches the
+// harness verbatim on RunRequest, and that an unset one stays unset (the
+// adapters read "" as "omit the flag").
+func TestRunAgent_ForwardsModel(t *testing.T) {
+	for _, model := range []string{"claude-opus-5", ""} {
+		t.Run("model="+model, func(t *testing.T) {
+			h, env, a := followupEnv(t)
+
+			in := activities.RunAgentInput{
+				RunID:          "run-1",
+				AgentName:      "coder",
+				Invocation:     1,
+				Harness:        "capture",
+				Model:          model,
+				PromptTemplate: filepath.Join(t.TempDir(), "does-not-exist.md"),
+				SessionID:      "sess-1",
+				Params:         activities.PromptParams{Task: "build the thing"},
+			}
+			if _, err := env.ExecuteActivity(a.RunAgent, in); err != nil {
+				t.Fatalf("ExecuteActivity: %v", err)
+			}
+			if h.gotRequest.Model != model {
+				t.Errorf("RunRequest.Model = %q, want %q", h.gotRequest.Model, model)
+			}
+		})
+	}
+}

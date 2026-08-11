@@ -32,6 +32,17 @@ type Agent struct {
 	Harness        string `json:"harness"`
 	PromptTemplate string `json:"prompt_template"`
 	ResponseSchema string `json:"response_schema"`
+	// Model, when non-empty, selects the model this agent's harness runs
+	// (`--model <value>` for claude-code and cursor). Empty — the shape of
+	// every config written before this field existed — leaves the choice to
+	// the CLI's own default, which is what every run did until now.
+	//
+	// The value is passed through verbatim and deliberately NOT validated
+	// against a list of model names: those names are the CLIs' vocabulary,
+	// they change without tbot changing, and an unknown one fails loudly at
+	// the CLI. Harnesses with no model concept (mock, and the codex stub)
+	// ignore it.
+	Model string `json:"model,omitempty"`
 }
 
 // Edge is a state-machine transition triggered by an agent's response status.

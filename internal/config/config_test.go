@@ -480,3 +480,67 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+// TestLoad_AgentModelField checks the optional per-agent model: it round-trips
+// verbatim when present, and an agent that omits it loads with the zero value
+// (meaning: let the CLI choose, which is what every config did before the
+// field existed).
+func TestLoad_AgentModelField(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b", "model": "claude-opus-5"},
+			"tester": {"harness": "mock", "prompt_template": "c", "response_schema": "d"}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "tester"},
+			{"from": "tester", "on": "COMPLETED", "to": "human"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m"
+		}
+	}`)
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Agents["coder"].Model; got != "claude-opus-5" {
+		t.Errorf("agents[coder].Model = %q, want %q", got, "claude-opus-5")
+	}
+	if got := cfg.Agents["tester"].Model; got != "" {
+		t.Errorf("agents[tester].Model = %q, want \"\" (CLI default)", got)
+	}
+}
+
+// TestLoad_AgentModelEmptyStringRejected pins the layer-1 minLength rule: an
+// explicit "" is a config mistake, not a way to spell "the default" — omitting
+// the key is.
+func TestLoad_AgentModelEmptyStringRejected(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	writeFile(t, cfgPath, `{
+		"version": "1",
+		"start": "coder",
+		"agents": {
+			"coder": {"harness": "mock", "prompt_template": "a", "response_schema": "b", "model": ""}
+		},
+		"edges": [
+			{"from": "coder", "on": "COMPLETED", "to": "human"}
+		],
+		"budgets": {
+			"critic_loop_max": 5,
+			"validation_retry_max": 3,
+			"need_info_timeout": "30m"
+		}
+	}`)
+
+	if _, err := Load(cfgPath); err == nil {
+		t.Fatal("Load: want error for empty model, got nil")
+	}
+}

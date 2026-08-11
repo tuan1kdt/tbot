@@ -44,7 +44,11 @@ flowchart TD
   reachable agent terminates, `need_info_timeout` is a valid positive
   duration, `cost_max_usd` is not negative). Optional keys express "disabled"
   by being absent: `cost_max_usd` has `exclusiveMinimum: 0` in layer 1, so a
-  config that writes the key must give it a positive value.
+  config that writes the key must give it a positive value, and an agent's
+  optional `model` has `minLength: 1` for the same reason — absent means "let
+  the CLI choose", `""` is a mistake. `model` is validated for *shape* only,
+  never against a list of model names: those names are the CLIs' vocabulary
+  and change without tbot changing (see "Per-agent model").
 - **`internal/workflow`** — `Run` decides which agent runs next and what to
   feed it. It performs **no I/O of its own**: every side effect is an activity
   invoked by name via the string constants `internal/activities` exports
@@ -420,6 +424,34 @@ branch — a fan-out round leaves `N+1` branches behind, all of them the run's
   scoped to the directory they were created in, so an unstable workdir
   would silently break resume. That property existed before sessions did;
   it's now load-bearing.
+
+## Per-agent model
+
+- An agent's optional `model` config key names the model its harness should
+  run. It is per agent, not per run, so a workflow can spend on the agent that
+  writes code and economize on the agent that reviews it.
+- The value flows as data, nothing else: `config.Agent.Model` →
+  `RunAgentInput.Model` → `harness.RunRequest.Model` → the adapter's argv. No
+  new activity, no new state field, no env var, and nothing in
+  `internal/workflow` branches on it.
+- Both real adapters spell it `--model <value>`, appended after their always-on
+  flags and composing with `--resume` rather than replacing it (`claude -p …
+  --model opus --resume <id>`, `cursor-agent -p … --model gpt-5 --resume <id>
+  <prompt>`). Empty leaves the flag off the argv entirely, so a config that
+  never mentions `model` produces the byte-for-byte argv every run used before
+  the field existed — including the one live-verified `cursor` argv.
+- The value is passed through verbatim and deliberately unvalidated against
+  any model list. Model names belong to the CLIs (`claude --help`,
+  `cursor-agent models`) and change on their release cadence, not tbot's; an
+  unknown name fails at the CLI with the CLI's own error, which a
+  `RunAgent` activity failure surfaces.
+- `mock` and the `codex` stub ignore the field, exactly as they ignore an
+  empty one.
+- **Unverified live**: the argv position is unit-tested for both real adapters
+  against a fake binary that records its arguments, but no dogfood run has
+  driven a config-selected model through a real CLI. The cost consequence of
+  choosing a bigger model is visible through the existing cost accounting only
+  for `claude-code` (see "Cost accounting").
 
 ## The two retry mechanisms — don't confuse them
 

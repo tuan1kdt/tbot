@@ -26,6 +26,11 @@ type RunRequest struct {
 	// run. It is assigned by the workflow, never derived by the harness, so
 	// that an activity retry replays the same scripted step deterministically.
 	Invocation int
+	// Model, when non-empty, is the model the agent's config selected
+	// (config.Agent.Model). Adapters that expose a model flag pass it
+	// through verbatim; adapters with no model concept (mock, the codex
+	// stub) ignore it, exactly as they ignore an empty value.
+	Model string
 	// SessionID, when non-empty, asks the harness to resume that CLI
 	// session instead of starting a new one. Harnesses without session
 	// support ignore it. It comes from a previous invocation's output

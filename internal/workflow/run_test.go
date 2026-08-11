@@ -1670,3 +1670,49 @@ func TestRun_GetStateReportsCostMidRun(t *testing.T) {
 	// the unpriced first turn contributed nothing rather than a fabricated $0.
 	wantCost(t, "RunResult.CostUSD", result.CostUSD, result.CostKnown, 2.5, true)
 }
+
+// TestRun_PerAgentModelReachesActivity asserts each agent's config `model` is
+// threaded into that agent's own RunAgentInput — per agent, not per run — and
+// that an agent without one gets the empty value the adapters read as "omit
+// the flag".
+func TestRun_PerAgentModelReachesActivity(t *testing.T) {
+	env := newTestEnv(t)
+
+	cfg := config.Config{
+		Start: "coder",
+		Agents: map[string]config.Agent{
+			"coder":  {Harness: "mock", PromptTemplate: "coder.md", ResponseSchema: "coder.json", Model: "claude-opus-5"},
+			"tester": {Harness: "mock", PromptTemplate: "tester.md", ResponseSchema: "tester.json"},
+		},
+		Edges: []config.Edge{
+			{From: "coder", On: config.StatusCompleted, To: "tester"},
+		},
+		Budgets: config.Budgets{CriticLoopMax: 5, ValidationRetryMax: 3, NeedInfoTimeout: "1m"},
+	}
+
+	var mu sync.Mutex
+	var calls []activities.RunAgentInput
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &calls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):  {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "coder done"}},
+		rawPath("tester", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing"})
+
+	if result := mustGetResult(t, env); result.Outcome != workflow.OutcomeCompleted {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED", result)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := map[string]string{"coder": "claude-opus-5", "tester": ""}
+	if len(calls) != 2 {
+		t.Fatalf("RunAgent calls = %d, want 2", len(calls))
+	}
+	for _, c := range calls {
+		if got := c.Model; got != want[c.AgentName] {
+			t.Errorf("RunAgentInput{%s}.Model = %q, want %q", c.AgentName, got, want[c.AgentName])
+		}
+	}
+}

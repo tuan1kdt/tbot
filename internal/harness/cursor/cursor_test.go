@@ -432,3 +432,59 @@ func TestRun_Arguments_Resume(t *testing.T) {
 		}
 	}
 }
+
+// TestRun_Arguments_Model asserts a non-empty Model inserts exactly
+// "--model <model>" before the positional prompt, that it composes with a
+// resume, and that an empty Model leaves the live-verified argv untouched.
+func TestRun_Arguments_Model(t *testing.T) {
+	const prompt = "implement fizzbuzz"
+	base := []string{"-p", "--output-format", "json", "--trust", "--force"}
+
+	tests := []struct {
+		name string
+		req  harness.RunRequest
+		want []string
+	}{
+		{
+			name: "model only",
+			req:  harness.RunRequest{Prompt: prompt, Model: "gpt-5"},
+			want: append(append([]string{}, base...), "--model", "gpt-5", prompt),
+		},
+		{
+			name: "model with resume",
+			req:  harness.RunRequest{Prompt: prompt, Model: "sonnet-4-thinking", SessionID: "chat-1234"},
+			want: append(append([]string{}, base...), "--model", "sonnet-4-thinking", "--resume", "chat-1234", prompt),
+		},
+		{
+			name: "empty model omits the flag",
+			req:  harness.RunRequest{Prompt: prompt},
+			want: append(append([]string{}, base...), prompt),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			argvFile := filepath.Join(dir, "argv.txt")
+			script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\necho '{}'\n", argvFile)
+			bin := writeFakeBinary(t, script)
+
+			if _, err := New(bin).Run(context.Background(), tt.req); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			data, err := os.ReadFile(argvFile)
+			if err != nil {
+				t.Fatalf("read argv file: %v", err)
+			}
+			got := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			if len(got) != len(tt.want) {
+				t.Fatalf("argv = %q, want %q", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("argv[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}

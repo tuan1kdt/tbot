@@ -57,6 +57,7 @@ type RunAgentInput struct {
 	AgentName      string
 	Invocation     int    // 0-based, assigned by the workflow
 	Harness        string // config `harness` value
+	Model          string // config `model` value; "" = the CLI's own default
 	PromptTemplate string // absolute path
 	Workdir        string // "" = worker's cwd
 	Params         PromptParams
@@ -119,6 +120,7 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 	req := harness.RunRequest{
 		Prompt:     prompt,
 		Workdir:    in.Workdir,
+		Model:      in.Model,
 		AgentName:  in.AgentName,
 		Invocation: in.Invocation,
 		SessionID:  in.SessionID,

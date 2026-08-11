@@ -50,9 +50,15 @@ func (h *Harness) Name() string { return "cursor" }
 
 // Run invokes:
 //
-//	cursor-agent -p --output-format json --trust --force [--resume <session-id>] <prompt>
+//	cursor-agent -p --output-format json --trust --force [--model <model>] [--resume <session-id>] <prompt>
 //
 // in req.Workdir and returns the captured stdout verbatim.
+//
+// When req.Model is non-empty it inserts `--model <model>` — the value the
+// agent's config chose (config.Agent.Model), passed through verbatim
+// (cursor-agent's own vocabulary: "gpt-5", "sonnet-4-thinking", ...). Empty
+// leaves the flag off, so the argv is byte-for-byte the live-verified one and
+// cursor-agent picks its own default.
 //
 // When req.SessionID is non-empty it inserts `--resume <session-id>`
 // before the positional prompt, continuing that existing session.
@@ -96,6 +102,9 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 		"--output-format", "json",
 		"--trust",
 		"--force",
+	}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)

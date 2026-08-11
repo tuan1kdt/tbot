@@ -130,6 +130,36 @@ confirmation. That is only acceptable because each agent invocation runs
 inside its own disposable per-agent git worktree (from Task 8), never a
 shared checkout or anything outside it.
 
+### Choosing a model per agent (optional)
+
+An agent may name the model its harness should run:
+
+```json
+"agents": {
+  "coder":  {"harness": "claude-code", "prompt_template": "prompts/coder.md",  "response_schema": "coder.json", "model": "opus"},
+  "tester": {"harness": "cursor",      "prompt_template": "prompts/tester.md", "response_schema": "tester.json"}
+}
+```
+
+`model` is optional and per agent, so one workflow can put an expensive model
+on the agent that writes code and a cheaper one on the agent that reviews it.
+The value is passed to the CLI verbatim as `--model <value>` — it is the
+**CLI's** vocabulary, not tbot's (`claude --model opus` /
+`cursor-agent --model gpt-5`; `claude --help` and `cursor-agent models` list
+what each accepts). tbot does not validate the name against a list: those
+names change without tbot changing, and an unknown one fails at the CLI with
+the CLI's own error.
+
+Omitting the key — the shape of every config written before this field
+existed — leaves the flag off the argv entirely, so the CLI picks its own
+default, exactly as every run did before. An explicit `"model": ""` is a
+config error, not a way to spell "the default".
+
+Harnesses with no model concept ignore it: `mock` is scripted, and `codex` is
+a stub that never runs. **Unverified live:** the flag's argv position is
+unit-tested for both real adapters, but no dogfood run has yet driven a
+config-selected model through a real CLI.
+
 ## Budgets
 
 A config's `budgets` block bounds how long a run may go on, how many times it

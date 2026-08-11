@@ -484,6 +484,7 @@ func (r *runner) runAgentTurn(ctx workflow.Context, agent, workdir string, param
 			AgentName:      agent,
 			Invocation:     inv,
 			Harness:        agentCfg.Harness,
+			Model:          agentCfg.Model,
 			PromptTemplate: agentCfg.PromptTemplate,
 			Workdir:        workdir,
 			Params:         params,

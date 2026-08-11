@@ -71,6 +71,12 @@ func (h *Harness) Name() string { return "claude-code" }
 // extraction and — worse, because it fails silently — report cost as
 // unknown, disabling cost accounting and budgets.cost_max_usd.
 //
+// When req.Model is non-empty it appends `--model <model>` — the value the
+// agent's config chose (config.Agent.Model), passed through verbatim, alias
+// ("sonnet") or full name alike. Empty leaves the flag off entirely, so the
+// argv is byte-for-byte the one every run used before per-agent models
+// existed and the CLI picks its own default.
+//
 // When req.SessionID is non-empty it appends `--resume <session-id>`,
 // continuing that existing CLI session instead of starting a new one.
 // UNVERIFIED LIVE: the resume path is spec-implemented from the claude CLI
@@ -94,6 +100,9 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 		"--output-format", "stream-json",
 		"--verbose",
 		"--dangerously-skip-permissions",
+	}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
