@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityStatus, ArtifactFile, BranchResult, Graph, GraphEdge, GraphNode, RunDetail, RunSummary } from "./api/types";
 import { applyTail, createTailState, syncTailAttempt, type TailState } from "./lib/tail";
 import { formatCost, statusToken } from "./lib/status";
+import { normalizeDetail } from "./lib/normalize";
 
 const POLL_MS = 2000;
 const TAIL_WINDOW = 65536;
@@ -331,7 +332,7 @@ function App() {
         setConn("live · polling 2s");
         if (!active) return;
         if (workflowId) {
-          const value = (await response.json()) as RunDetail;
+          const value = normalizeDetail((await response.json()) as RunDetail);
           setDetail(value);
           setDismissedErrors((current) => {
             const stillPresent = new Set(errorRows(value));
