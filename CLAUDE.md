@@ -56,7 +56,7 @@ Strict one-way import layering — nothing flows the other way:
 
 Per-agent model: an agent's optional `model` config key is passed to the CLI verbatim as `--model <value>` by both real adapters (`config.Agent.Model` → `RunAgentInput.Model` → `harness.RunRequest.Model` → argv; no env var, no state field, no workflow branch). Absent = flag omitted (the rest of the argv is whatever that harness uses today — for `cursor`, `--output-format stream-json`; the 2026-08-11 stream-json probe always included `--model`, so the no-model stream-json argv is unprobed); `mock`/`codex` ignore it. Model names are the CLIs' vocabulary and are deliberately not validated against a list. Argv position is unit-tested, **unverified live**. See docs/architecture.md's "Per-agent model".
 
-Live agent output (the `.stream.jsonl` sink, the UI tail panel, the heartbeat status line) added **no config field and no env var**. See docs/architecture.md's "Live agent output" for what is live-verified (the claude-code NDJSON shape) versus spec-implemented-but-unverified (the heartbeat → `DescribeWorkflowExecution` → status line path).
+Live agent output (the `.stream.jsonl` sink, the UI tail panel, the heartbeat status line) added **no config field and no env var**. See docs/architecture.md's "Live agent output" for what is live-verified (the claude-code and cursor NDJSON shapes) versus spec-implemented-but-unverified (the heartbeat → `DescribeWorkflowExecution` → status line path; end-to-end cursor `.stream.jsonl` growth through Temporal).
 
 Env vars (worker): `TEMPORAL_ADDRESS` (also starter, default `localhost:7233`), `TBOT_MOCK_SCRIPT`, `TBOT_ARTIFACTS_DIR` (default `artifacts/`), `TBOT_UI_ADDR` (default `127.0.0.1:8484`; bind failure is logged, not fatal).
 
