@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-tbot is a config-driven multi-agent orchestration engine on Temporal (Go). It interprets a declarative JSON workflow config (agents, typed response schemas, state-machine edges, budgets, human-in-the-loop signals) and coordinates AI coding agent CLIs as a durable Temporal workflow. Read [docs/architecture.md](docs/architecture.md) for the full design — it explains the layers, state machine, retry mechanisms, determinism rules, worktrees, and known gaps, and it is kept honest about what is verified vs. unverified.
+tbot is a config-driven multi-agent orchestration engine on Temporal (Go). It interprets a declarative JSON workflow config (agents, typed response schemas, state-machine edges, budgets, human-in-the-loop signals) and coordinates AI coding agent CLIs as a durable Temporal workflow. Read [docs/architecture.md](docs/architecture.md) for the full design — it explains the layers, state machine, retry mechanisms, determinism rules, worktrees, and known gaps, and it is kept honest about what is verified vs. unverified. [docs/roadmap.md](docs/roadmap.md) records the mission, the settled design decisions (planner-generates-config, coding-across-repos scope, in-UI monitoring), and the M1–M5 milestone sequence — consult it before proposing directional changes.
 
 ## Commands
 
