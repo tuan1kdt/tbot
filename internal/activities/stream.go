@@ -189,10 +189,11 @@ func lastCompleteLine(p []byte) ([]byte, bool) {
 	return line, true
 }
 
-// streamEvent is the minimal view of one claude-code stream-json line that
-// the digest needs. The full shape is much larger; decoding only these
-// fields keeps the untrusted payload from turning into allocations, and
-// means an added upstream field cannot break the digest.
+// streamEvent is the minimal view of one stream-json line that the digest
+// needs (claude-code and cursor; both verified live 2026-08-11). The full
+// shape is much larger; decoding only these fields keeps the untrusted
+// payload from turning into allocations, and means an added upstream field
+// cannot break the digest.
 //
 // The input allowlist is deliberately three fields. Rendering the whole
 // input object is how a one-line status becomes a 40KB status.
@@ -222,12 +223,22 @@ type streamEvent struct {
 // worth no line at all — "" means KEEP THE PREVIOUS DIGEST, which is what
 // makes a burst of uninteresting events leave a useful line on screen.
 //
-// The shapes handled here are the live-verified claude-code
-// `--output-format stream-json --verbose` ones (probed 2026-08-11):
-// system/<subtype>, assistant (content blocks), result/<subtype>, plus
-// events like rate_limit_event that fall through to "". cursor and codex do
-// not stream (cursor deliberately stays on --output-format json), so their
-// single-blob stdout produces at most one line here, which is fine.
+// Shapes handled here:
+//   - claude-code `--output-format stream-json --verbose` (probed 2026-08-11):
+//     system/<subtype>, assistant (content blocks including tool_use),
+//     result/<subtype>
+//   - cursor `--output-format stream-json` (probed 2026-08-11,
+//     docs/design/cursor-stream/PROBE.md): on the trivial-prompt text-only
+//     turns that were probed — system/init, assistant text content,
+//     result/success, plus thinking/completed. thinking/delta is
+//     deliberately ignored (returns "") so a burst of deltas does not thrash
+//     the ~48s heartbeat status line (deltas arrive on the shipped argv
+//     without --stream-partial-output; see transcripts/grok-stream.stdout).
+//     Cursor's tool-call event/block names and input keys are UNPROBED —
+//     the probe prompt was "reply with exactly OK", so parity with
+//     claude-code's tool_use vocabulary is not claimed here.
+//
+// Events like rate_limit_event and user fall through to "".
 func digestEvent(ev streamEvent) string {
 	switch ev.Type {
 	case "assistant":
@@ -246,6 +257,12 @@ func digestEvent(ev streamEvent) string {
 		return ""
 	case "system", "result":
 		return withSubtype(ev.Type, ev.Subtype)
+	case "thinking":
+		// Only the coarse completed event; deltas would thrash the digest.
+		if ev.Subtype == "completed" {
+			return withSubtype(ev.Type, ev.Subtype)
+		}
+		return ""
 	}
 	return ""
 }

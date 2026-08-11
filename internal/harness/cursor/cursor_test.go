@@ -41,12 +41,14 @@ func TestNew_EmptyBinaryDefaultsToPath(t *testing.T) {
 	}
 }
 
-// verifiedWrapperFixture returns a fixture shaped like the real
-// `cursor-agent -p --output-format json` wrapper, as confirmed by a live
-// probe (see the package doc comment in cursor.go): a flat object with no
-// top-level "status" key whose string "result" field carries the envelope.
-// The key set below matches the keys observed in the live run (values other
-// than "result" are placeholders — the adapter and extract never read them).
+// verifiedWrapperFixture returns a fixture shaped like the terminal
+// `{"type":"result",…}` line of a real `cursor-agent -p --output-format
+// stream-json` transcript (and of the older flat `--output-format json`
+// wrapper — same key set), as confirmed by the 2026-08-11 probe (see the
+// package doc and docs/design/cursor-stream/PROBE.md): a flat object with
+// no top-level "status" key whose string "result" field carries the
+// envelope. Values other than "result" are placeholders — the adapter and
+// extract never read them (cost stays unknown: no total_cost_usd).
 func verifiedWrapperFixture(resultEnvelope string) map[string]any {
 	return map[string]any{
 		"type":            "result",
@@ -101,9 +103,9 @@ func assertExtractsEnvelope(t *testing.T, raw string) {
 }
 
 // TestRun_Success feeds the adapter the live-verified cursor-agent
-// `--output-format json` wrapper shape (see verifiedWrapperFixture) and
-// asserts Run returns that stdout byte-for-byte, and that extract.Object
-// can pull the envelope out of it.
+// stream-json result-line shape (see verifiedWrapperFixture) and asserts
+// Run returns that stdout byte-for-byte, and that extract.Object can pull
+// the envelope out of it.
 func TestRun_Success(t *testing.T) {
 	// The live-observed result field carries free-form progress prose
 	// before the envelope; extract must dig the envelope out of it.
@@ -124,13 +126,11 @@ func TestRun_Success(t *testing.T) {
 // -p. cursor-agent's -p/--print is a boolean flag; passing the prompt as
 // its value would silently send an empty prompt to the CLI.
 //
-// The "--output-format json" expectation below is now also a DELIBERATE
-// REGRESSION GUARD THAT CURSOR WAS NOT FLIPPED TO stream-json. The
-// claude-code adapter was moved to --output-format stream-json --verbose
-// for live output; cursor was not, because this flat-json wrapper shape is
-// the one that is verified live (2026-08-10 dogfood) and cursor-agent's
-// stream shape has never been probed. If someone "unifies" the adapters
-// without probing, this test is what stops it. See cursor.go's Run doc.
+// The "--output-format stream-json" expectation pins the post-probe argv
+// (docs/design/cursor-stream/PROBE.md, 2026-08-11). It also guards against
+// quietly re-adding --stream-partial-output or --verbose: neither is part
+// of the flipped argv (partial is optional noise; verbose is a claude-code
+// requirement cursor-agent does not share).
 func TestRun_Arguments(t *testing.T) {
 	dir := t.TempDir()
 	argvFile := filepath.Join(dir, "argv.txt")
@@ -149,7 +149,7 @@ func TestRun_Arguments(t *testing.T) {
 		t.Fatalf("read argv file: %v", err)
 	}
 	got := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	want := []string{"-p", "--output-format", "json", "--trust", "--force", prompt}
+	want := []string{"-p", "--output-format", "stream-json", "--trust", "--force", prompt}
 	if len(got) != len(want) {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
@@ -368,14 +368,9 @@ func TestRun_MalformedOutputSucceeds(t *testing.T) {
 	}
 }
 
-// TestRun_PassesStreamThrough asserts the sink is plumbed through even
-// though cursor is not on stream-json: a supplied sink receives the single
-// JSON blob the CLI prints at exit, byte-identical to Run's return value.
-//
-// That single late line is all the UI tail panel can show for a cursor
-// agent today, which is the honest consequence of DECISION 2 — and the
-// plumbing being in place is what makes flipping the argv later a one-word
-// change once somebody probes cursor-agent's stream shape.
+// TestRun_PassesStreamThrough asserts a supplied sink receives the same
+// bytes Run returns (the fake CLI prints one result line; a real
+// stream-json transcript would fan out multiple NDJSON lines the same way).
 func TestRun_PassesStreamThrough(t *testing.T) {
 	envelope := `{"status":"COMPLETED","message":"ok"}`
 	wrapperJSON, err := json.Marshal(verifiedWrapperFixture(envelope))
@@ -401,6 +396,69 @@ func TestRun_PassesStreamThrough(t *testing.T) {
 	}
 }
 
+// TestRun_StreamJSONShape feeds Run the committed 2026-08-11 grok probe
+// transcript (docs/design/cursor-stream/transcripts/grok-stream.stdout),
+// including thinking/delta lines the single-line stream test never sees.
+// The probe's result string is prose "OK" (not an envelope) — envelope
+// unwrap is covered by TestRun_Success / extract fixtures; this test holds
+// argv + Run's raw stdout + sink + extract.CostUSD/SessionID/ResultLine
+// together on real multi-line bytes (same rationale as claudecode's
+// TestRun_StreamJSONShape: argv, harness and extract have to agree).
+func TestRun_StreamJSONShape(t *testing.T) {
+	const sessionID = "dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7"
+	const prompt = "reply with exactly OK"
+	path := filepath.Join("..", "..", "..", "docs", "design", "cursor-stream", "transcripts", "grok-stream.stdout")
+	wantBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read probe transcript: %v", err)
+	}
+	want := string(wantBytes)
+
+	dir := t.TempDir()
+	argvFile := filepath.Join(dir, "argv.txt")
+	script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\ncat <<'STREAM_EOF'\n%sSTREAM_EOF\n", argvFile, want)
+	bin := writeFakeBinary(t, script)
+
+	var sink bytes.Buffer
+	out, err := New(bin).Run(context.Background(), harness.RunRequest{Prompt: prompt, Stream: &sink})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	argvData, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("read argv file: %v", err)
+	}
+	gotArgv := strings.Split(strings.TrimRight(string(argvData), "\n"), "\n")
+	wantArgv := []string{"-p", "--output-format", "stream-json", "--trust", "--force", prompt}
+	if len(gotArgv) != len(wantArgv) {
+		t.Fatalf("argv = %q, want %q", gotArgv, wantArgv)
+	}
+	for i := range wantArgv {
+		if gotArgv[i] != wantArgv[i] {
+			t.Errorf("argv[%d] = %q, want %q", i, gotArgv[i], wantArgv[i])
+		}
+	}
+
+	if out != want {
+		t.Fatalf("Run stdout = %q, want the probe transcript verbatim", out)
+	}
+	if sink.String() != want {
+		t.Errorf("sink = %q, want the same bytes Run returned", sink.String())
+	}
+	if got, known := extract.CostUSD(out); got != 0 || known {
+		t.Errorf("extract.CostUSD = (%v, %v), want (0, false) — usage must not become a fabricated $0", got, known)
+	}
+	if got := extract.SessionID(out); got != sessionID {
+		t.Errorf("extract.SessionID = %q, want %q", got, sessionID)
+	}
+	lines := strings.Split(strings.TrimRight(want, "\n"), "\n")
+	last := lines[len(lines)-1]
+	if got := extract.ResultLine(out); got != last {
+		t.Errorf("extract.ResultLine = %q, want the terminal result line %q", got, last)
+	}
+}
+
 // TestRun_Arguments_Resume asserts a non-empty SessionID inserts exactly
 // "--resume <id>" before the positional prompt, and nothing else changes.
 func TestRun_Arguments_Resume(t *testing.T) {
@@ -422,7 +480,7 @@ func TestRun_Arguments_Resume(t *testing.T) {
 		t.Fatalf("read argv file: %v", err)
 	}
 	got := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	want := []string{"-p", "--output-format", "json", "--trust", "--force", "--resume", sessionID, prompt}
+	want := []string{"-p", "--output-format", "stream-json", "--trust", "--force", "--resume", sessionID, prompt}
 	if len(got) != len(want) {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
@@ -435,10 +493,11 @@ func TestRun_Arguments_Resume(t *testing.T) {
 
 // TestRun_Arguments_Model asserts a non-empty Model inserts exactly
 // "--model <model>" before the positional prompt, that it composes with a
-// resume, and that an empty Model leaves the live-verified argv untouched.
+// resume, and that an empty Model leaves the probed argv minus --model
+// untouched (the 2026-08-11 stream-json probe always included --model).
 func TestRun_Arguments_Model(t *testing.T) {
 	const prompt = "implement fizzbuzz"
-	base := []string{"-p", "--output-format", "json", "--trust", "--force"}
+	base := []string{"-p", "--output-format", "stream-json", "--trust", "--force"}
 
 	tests := []struct {
 		name string

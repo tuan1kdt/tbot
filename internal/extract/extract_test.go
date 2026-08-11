@@ -85,6 +85,10 @@ func TestObject_Success(t *testing.T) {
 			raw:  claudeStream,
 			want: done,
 		},
+		"cursor NDJSON stream unwraps the envelope from its final result event": {
+			raw:  cursorStream,
+			want: done,
+		},
 		"pretty-printed single object is untouched by the stream fast path": {
 			raw:  claudePretty,
 			want: done,
@@ -280,9 +284,10 @@ const claudePretty = `{
   "duration_ms": 190001
 }`
 
-// cursorWrapper is the cursor-agent wrapper shape: camelCase usage keys and
-// no cost field of any kind
-// (artifacts/019fe779-a51a-75ff-aff3-670e37cf3604/coder-0.raw.json).
+// cursorWrapper is the cursor-agent terminal result-line shape: camelCase
+// usage keys and no cost field of any kind
+// (artifacts/019fe779-a51a-75ff-aff3-670e37cf3604/coder-0.raw.json; same
+// key set on the 2026-08-11 stream-json probe's final line).
 const cursorWrapper = `{"type":"result","subtype":"success","is_error":false,"duration_ms":432101,"duration_api_ms":430000,"result":"{\"status\":\"COMPLETED\",\"message\":\"done\"}","session_id":"ba1c0ffe-0000-4000-8000-000000000000","request_id":"req_123","usage":{"inputTokens":89042,"outputTokens":7645,"cacheReadTokens":838656,"cacheWriteTokens":0}}`
 
 // claudeStreamPrefix is the event prefix claude-code prints before its
@@ -329,6 +334,25 @@ const claudeStreamDivergentSessionPrefix = `{"type":"system","subtype":"hook_sta
 const claudeStreamDivergentSession = claudeStreamDivergentSessionPrefix +
 	`{"type":"result","subtype":"success","session_id":"bbb","result":"{\"status\":\"COMPLETED\",\"message\":\"done\"}"}` + "\n"
 
+// cursorStreamPrefix is the event prefix cursor-agent prints before its
+// final result line under `--output-format stream-json` (no --verbose, no
+// --stream-partial-output).
+//
+// VERIFIED LIVE (2026-08-11, cursor-agent 2026.08.04-aaa8809): distilled
+// from docs/design/cursor-stream/transcripts/gpt-stream.stdout (model
+// gpt-5.6-sol-high). Grok emits the same terminal result shape plus
+// thinking/delta events; both models share one result-line key set. cwd /
+// model display names are scrubbed; session_id matches cursorWrapper so
+// SessionID assertions stay single-sourced.
+const cursorStreamPrefix = `{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/tmp/probe","session_id":"ba1c0ffe-0000-4000-8000-000000000000","model":"GPT-5.6 Sol","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"reply with exactly OK"}]},"session_id":"ba1c0ffe-0000-4000-8000-000000000000"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"ba1c0ffe-0000-4000-8000-000000000000"}
+`
+
+// cursorStream is a full cursor NDJSON transcript ending on cursorWrapper
+// (same reuse pattern as claudeStream / claudeCompact).
+const cursorStream = cursorStreamPrefix + cursorWrapper + "\n"
+
 // TestLastStreamResult pins the NDJSON detection and selection rules. The
 // anti-false-positive rows matter as much as the positive ones: if a
 // pretty-printed single object were ever accepted here, the fast path would
@@ -363,6 +387,12 @@ func TestLastStreamResult(t *testing.T) {
 			name:   "full stream selects exactly the final result line",
 			raw:    claudeStream,
 			want:   claudeCompact,
+			wantOK: true,
+		},
+		{
+			name:   "cursor stream selects exactly the final result line",
+			raw:    cursorStream,
+			want:   cursorWrapper,
 			wantOK: true,
 		},
 		{
@@ -445,6 +475,29 @@ func TestLastStreamResult(t *testing.T) {
 	}
 }
 
+// TestResultLine_CursorStream pins S4 for the probed cursor NDJSON: the
+// selected line is cursorWrapper, Object unwraps its envelope, CostUSD stays
+// unknown (no total_cost_usd — usage alone must not become $0.00), and
+// SessionID comes from the result event.
+func TestResultLine_CursorStream(t *testing.T) {
+	if got := ResultLine(cursorStream); got != cursorWrapper {
+		t.Fatalf("ResultLine(cursorStream) = %q, want cursorWrapper", got)
+	}
+	obj, err := Object(cursorStream)
+	if err != nil {
+		t.Fatalf("Object(cursorStream): %v", err)
+	}
+	if want := `{"status":"COMPLETED","message":"done"}`; string(obj) != want {
+		t.Errorf("Object(cursorStream) = %s, want %s", obj, want)
+	}
+	if cost, known := CostUSD(cursorStream); cost != 0 || known {
+		t.Errorf("CostUSD(cursorStream) = (%v, %v), want (0, false)", cost, known)
+	}
+	if got := SessionID(cursorStream); got != "ba1c0ffe-0000-4000-8000-000000000000" {
+		t.Errorf("SessionID(cursorStream) = %q, want ba1c0ffe-…", got)
+	}
+}
+
 func TestCostUSD(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -467,6 +520,10 @@ func TestCostUSD(t *testing.T) {
 		{
 			name: "cursor wrapper reports no cost of any kind",
 			raw:  cursorWrapper,
+		},
+		{
+			name: "cursor NDJSON stream still reports no cost (usage is not total_cost_usd)",
+			raw:  cursorStream,
 		},
 		{
 			name: "bare envelope (mock shape) reports nothing",
@@ -621,6 +678,11 @@ func TestSessionID(t *testing.T) {
 			want: "5e309fa3-c73d-4879-9537-76aa47af2d64",
 		},
 		{
+			name: "cursor stream reads the result event's session id",
+			raw:  cursorStream,
+			want: "ba1c0ffe-0000-4000-8000-000000000000",
+		},
+		{
 			// By design, not by luck: the old first-object scan would also
 			// return a value here, just the wrong one.
 			name: "the result event wins over divergent earlier events",
@@ -713,6 +775,7 @@ func FuzzExtract(f *testing.F) {
 		claudeStream,
 		claudeStreamTruncated,
 		claudeStreamDivergentSession,
+		cursorStream,
 		"```json\n{\"status\":\"COMPLETED\"}\n```",
 		"",
 	} {

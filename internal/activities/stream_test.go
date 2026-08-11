@@ -87,6 +87,17 @@ func TestStreamDigest(t *testing.T) {
 			want: "result/success",
 		},
 		{
+			name: "cursor thinking/completed renders type/subtype",
+			line: `{"type":"thinking","subtype":"completed","session_id":"s","timestamp_ms":1}`,
+			want: "thinking/completed",
+		},
+		{
+			name: "cursor thinking/delta keeps the previous digest (no thrash)",
+			seed: seedLine,
+			line: `{"type":"thinking","subtype":"delta","text":"Replying with exactly","session_id":"s","timestamp_ms":1}`,
+			want: "system/init",
+		},
+		{
 			name: "an unrendered event type keeps the previous digest",
 			seed: seedLine,
 			line: `{"type":"rate_limit_event","limit":"weekly"}`,

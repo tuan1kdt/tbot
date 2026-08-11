@@ -437,9 +437,12 @@ branch — a fan-out round leaves `N+1` branches behind, all of them the run's
 - Both real adapters spell it `--model <value>`, appended after their always-on
   flags and composing with `--resume` rather than replacing it (`claude -p …
   --model opus --resume <id>`, `cursor-agent -p … --model gpt-5 --resume <id>
-  <prompt>`). Empty leaves the flag off the argv entirely, so a config that
-  never mentions `model` produces the byte-for-byte argv every run used before
-  the field existed — including the one live-verified `cursor` argv.
+  <prompt>`). Empty leaves the flag off the argv entirely: the rest of each
+  adapter's argv is whatever that harness uses today. For `cursor` that is
+  `--output-format stream-json` (flipped 2026-08-11); the stream-json shape
+  was probed always *with* `--model` (see docs/design/cursor-stream/PROBE.md),
+  so the no-model stream-json argv variant is unprobed — only the omission of
+  the flag itself is unit-tested.
 - The value is passed through verbatim and deliberately unvalidated against
   any model list. Model names belong to the CLIs (`claude --help`,
   `cursor-agent models`) and change on their release cadence, not tbot's; an
@@ -506,18 +509,19 @@ around the model's answer, not a field the model authored, and reading only the
 outer object is what stops an agent from inventing its own cost inside the
 envelope.
 
-**On an NDJSON stream** (`claude-code`, see "Live agent output") the outermost
-object is not the first thing in the output — the first line is a
-`system/hook_started` event with no cost field at all. `CostUSD` therefore
+**On an NDJSON stream** (`claude-code` and `cursor`, see "Live agent output")
+the outermost object is not the first thing in the output — the first line is
+a progress event (`system/…`) with no cost field at all. `CostUSD` therefore
 selects the **last** `{"type":"result",…}` line and reads that event's
-`total_cost_usd`, which is cumulative for the invocation. A stream truncated
-before its result event (a killed CLI, a crashed worker) yields `(0, false)`:
-cost UNKNOWN, never a fabricated `$0`. This is the case worth naming
-explicitly because its failure mode is silent — a scan that landed on the
-first line would return "no cost reported" for every claude-code invocation,
-and cost accounting plus `budgets.cost_max_usd` would stop working while
-appearing to work. `TestCostUSD`'s NDJSON row is the regression test for
-exactly that.
+`total_cost_usd`, which is cumulative for the invocation. Cursor's result
+line has no `total_cost_usd` (only `usage`), so cost stays UNKNOWN — same as
+its old flat wrapper. A stream truncated before its result event (a killed
+CLI, a crashed worker) yields `(0, false)`: cost UNKNOWN, never a fabricated
+`$0`. This is the case worth naming explicitly because its failure mode is
+silent — a scan that landed on the first line would return "no cost reported"
+for every claude-code invocation, and cost accounting plus
+`budgets.cost_max_usd` would stop working while appearing to work.
+`TestCostUSD`'s NDJSON row is the regression test for exactly that.
 
 `extract.SessionID` reads the same line for the same reason. Under
 `--output-format json` it happened to be correct by accident — every claude
@@ -767,14 +771,15 @@ only reason nothing was visible was that the destination was memory.
   `internal/extract` selects; the fixtures in
   `internal/extract/extract_test.go` are the one place the shape is written
   down.
-- **`cursor` is deliberately NOT streamed.** `cursor-agent` advertises
-  `--output-format stream-json` and `--stream-partial-output`, but that shape
-  has never been probed, and cursor's single-object shape is the one output
-  shape in this repo confirmed by a real dogfood run. Trading a verified shape
-  for an unverified one buys nothing here. The sink is plumbed through the
-  cursor adapter anyway, so the flip is a one-word argv change once someone
-  probes it; until then cursor's stream file is a single JSON blob written at
-  exit, which the tail panel renders fine as one late line. `codex` is a stub
+- **`cursor` streams NDJSON.** Invoked with `--output-format stream-json`
+  (no `--verbose`, no `--stream-partial-output`), unconditionally. Shape
+  **VERIFIED LIVE (2026-08-11 probe, cursor-agent 2026.08.04-aaa8809)** for
+  both `cursor-grok-4.5-high` and `gpt-5.6-sol-high`: NDJSON ending in one
+  `{"type":"result",…}` whose string `result`, `session_id`, and `usage`
+  match the flat json wrapper (still no `total_cost_usd`). Evidence:
+  `docs/design/cursor-stream/PROBE.md`. An end-to-end tbot run that proves
+  the `.stream.jsonl` file grows while the agent works was **not** done in
+  that probe — only the CLI stdout shape is claimed here. `codex` is a stub
   and `mock` emits whatever its script's `chunks` say.
 - **The sink is opened `O_TRUNC`, and that is the answer to activity
   retries.** Temporal's `MaximumAttempts: 3` re-runs the same
@@ -1028,13 +1033,16 @@ integration test has been run against a real worker.
   the page. The tail panel below it is the mechanism that *is* demoable
   without a real CLI (`make worker-mock`); the status line is not, because
   the mock harness finishes long before a heartbeat is throttled through.
-- **The `cursor` stream path is not attempted.** `cursor-agent` advertises
-  `--output-format stream-json` and `--stream-partial-output`; neither has
-  been probed, so cursor keeps `--output-format json` and its stream file is
-  one blob written at exit. This is a deliberate refusal to trade the repo's
-  one live-verified output shape for an unverified one, not an oversight —
-  the sink is already plumbed through the adapter, so the flip is a one-word
-  argv change plus extract fixtures once someone probes it.
+- **The `cursor` stream-json stdout shape is verified; an end-to-end tbot
+  streaming run is not.** The 2026-08-11 probe
+  (`docs/design/cursor-stream/PROBE.md`, cursor-agent 2026.08.04-aaa8809)
+  showed NDJSON + one terminal result line for grok and gpt-5.6-sol models,
+  and the adapter now uses `--output-format stream-json`. What remains
+  unverified live through Temporal is that `<agent>-<invocation>.stream.jsonl`
+  grows while a cursor agent works and that `.raw.json` holds only the
+  selected result line. `--stream-partial-output` was probed and deliberately
+  left off the argv (duplicate assistant lines; not needed for incremental
+  delivery).
 - **Stream volume is unmeasured, and unbounded in memory.** `--output-format
   stream-json --verbose` makes `claude-code`'s stdout the full event
   transcript, including every `tool_use` input and every `tool_result` body,
@@ -1048,8 +1056,10 @@ integration test has been run against a real worker.
   `bytes.Buffer` with no ceiling and `RunAgent` holds the result as a string,
   so a very long turn is resident in the worker twice over. Capping the buffer
   was considered and rejected for now: a truncated head would corrupt the
-  single-object shapes `cursor` and `mock` produce. The honest next step is to
-  measure a real turn and record the number here.
+  single-object shapes `mock` (and any harness still on `--output-format
+  json`) produce, and would also break extract's NDJSON selection if a
+  stream were cut mid-line. The honest next step is to measure a real turn
+  and record the number here.
 - **`codex` is a stub.** It loads and validates in config
   (`config.KnownHarnesses` lists it) and registers at worker startup, but
   its `Run` always returns an error naming the agent that selected it.

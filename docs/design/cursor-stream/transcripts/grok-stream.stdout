@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/private/var/folders/yj/1v20x68133x5x_3x7nywg24h0000gn/T/tmp.kQplF5ci1a","session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7","model":"Cursor Grok 4.5 High","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"reply with exactly OK"}]},"session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7"}
+{"type":"thinking","subtype":"delta","text":"Replying with exactly","session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7","timestamp_ms":1786462352152}
+{"type":"thinking","subtype":"delta","text":" \"OK\".","session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7","timestamp_ms":1786462352264}
+{"type":"thinking","subtype":"completed","session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7","timestamp_ms":1786462352531}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7"}
+{"type":"result","subtype":"success","duration_ms":7536,"duration_api_ms":7536,"is_error":false,"result":"OK","session_id":"dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7","request_id":"be865230-61be-427a-80ad-c53f8b476d73","usage":{"inputTokens":14263,"outputTokens":35,"cacheReadTokens":5376,"cacheWriteTokens":0}}

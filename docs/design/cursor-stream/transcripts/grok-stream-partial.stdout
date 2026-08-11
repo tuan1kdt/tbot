@@ -1,0 +1,9 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/private/var/folders/yj/1v20x68133x5x_3x7nywg24h0000gn/T/tmp.kQplF5ci1a","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","model":"Cursor Grok 4.5 High","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"reply with exactly OK"}]},"session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589"}
+{"type":"thinking","subtype":"delta","text":"The user requested a","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","timestamp_ms":1786462436098}
+{"type":"thinking","subtype":"delta","text":" reply containing exactly","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","timestamp_ms":1786462436207}
+{"type":"thinking","subtype":"delta","text":" \"OK\".","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","timestamp_ms":1786462436434}
+{"type":"thinking","subtype":"completed","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","timestamp_ms":1786462436435}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","timestamp_ms":1786462436436}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589"}
+{"type":"result","subtype":"success","duration_ms":7430,"duration_api_ms":7430,"is_error":false,"result":"OK","session_id":"7239fbd7-7bb7-4da8-a39e-b11f57d17589","request_id":"1c51f6b0-0fa7-47c1-928f-1f70656aa2a9","usage":{"inputTokens":14391,"outputTokens":34,"cacheReadTokens":5248,"cacheWriteTokens":0}}
