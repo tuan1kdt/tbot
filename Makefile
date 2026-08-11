@@ -4,7 +4,7 @@ NAME ?=
 MOCK_SCRIPT ?= examples/critic-loop.mock.json
 UI_ADDR ?=
 
-.PHONY: dev-server worker worker-mock run-example run-ui-rework run-ui-polish signal test clean-worktrees ui
+.PHONY: dev-server worker worker-mock run-example run-ui-rework run-ui-polish run-cursor-stream signal test clean-worktrees ui
 
 dev-server:
 	mkdir -p .temporal
@@ -30,6 +30,16 @@ run-ui-rework:
 # tester. Contract: docs/design/ui/PARITY.md (must be committed first).
 run-ui-polish:
 	go run ./cmd/starter -config examples/ui-polish/workflow.json -repo $(CURDIR) -task "Close the design-parity gaps in tbot's React UI following docs/design/ui/PARITY.md exactly: implement every MUST item (P1-P10), implement or explicitly skip each MAY item (A1-A3) within its additive-only constraints, keep every hard invariant from docs/design/ui/IMPLEMENTATION.md, and commit the rebuilt internal/ui/web/dist."
+
+# Make the cursor harness stream its output — probe-gated: the cursor coder
+# probes the real cursor-agent stream shape (a nested cursor-agent call) and
+# only flips the argv if the evidence supports it; a 3-wide reviewer fan-out
+# (evidence / semantics / docs) joins into a claude-code tester. Contract:
+# docs/design/cursor-stream/BRIEF.md (must be committed first). NOTE: this is
+# also the first live exercise of fan-out edges, which are spec-implemented
+# but UNVERIFIED LIVE — see docs/architecture.md "Fan-out and join edges".
+run-cursor-stream:
+	go run ./cmd/starter -config examples/cursor-stream/workflow.json -repo $(CURDIR) -task "Make tbot's cursor harness stream its output following docs/design/cursor-stream/BRIEF.md exactly: probe the real cursor-agent stream-json shape and commit the transcript (S1), decide from that evidence whether flipping is safe (S2) — a well-argued 'do not flip' is a valid outcome — then implement every applicable MUST item (S3-S8), implement or explicitly skip each MAY item (M1-M3), and change no config field, env var, or internal/workflow code."
 
 signal:
 	go run ./cmd/signal -w $(WORKFLOW_ID) $(if $(NAME),-name "$(NAME)",) -answer "$(ANSWER)"

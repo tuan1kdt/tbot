@@ -1,0 +1,52 @@
+{
+  "version": "1",
+  "start": "coder",
+  "agents": {
+    "coder": {
+      "harness": "cursor",
+      "model": "cursor-grok-4.5-high",
+      "prompt_template": "prompts/coder.md",
+      "response_schema": "../../schemas/responses/coder.json"
+    },
+    "review-evidence": {
+      "harness": "cursor",
+      "model": "gemini-3.1-pro",
+      "prompt_template": "prompts/review-evidence.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    },
+    "review-semantics": {
+      "harness": "claude-code",
+      "model": "opus",
+      "prompt_template": "prompts/review-semantics.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    },
+    "review-docs": {
+      "harness": "cursor",
+      "model": "gpt-5.6-sol-high",
+      "prompt_template": "prompts/review-docs.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    },
+    "tester": {
+      "harness": "claude-code",
+      "model": "fable",
+      "prompt_template": "prompts/tester.md",
+      "response_schema": "../../schemas/responses/tester.json"
+    }
+  },
+  "edges": [
+    {
+      "from": "coder",
+      "on": "COMPLETED",
+      "fanout": ["review-evidence", "review-semantics", "review-docs"],
+      "to": "tester"
+    },
+    { "from": "tester", "on": "BUG_DETECTED", "to": "coder", "loop": true },
+    { "from": "coder", "on": "NEED_INFO", "to": "human" },
+    { "from": "tester", "on": "NEED_INFO", "to": "human" }
+  ],
+  "budgets": {
+    "critic_loop_max": 3,
+    "validation_retry_max": 3,
+    "need_info_timeout": "2h"
+  }
+}
