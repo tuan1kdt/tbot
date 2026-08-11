@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/private/var/folders/yj/1v20x68133x5x_3x7nywg24h0000gn/T/tmp.kQplF5ci1a","session_id":"ffbdffea-e952-4450-b2e2-be8101496248","model":"GPT-5.6 Sol 272K High","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"reply with exactly OK"}]},"session_id":"ffbdffea-e952-4450-b2e2-be8101496248"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"ffbdffea-e952-4450-b2e2-be8101496248"}
+{"type":"result","subtype":"success","duration_ms":7046,"duration_api_ms":7046,"is_error":false,"result":"OK","session_id":"ffbdffea-e952-4450-b2e2-be8101496248","request_id":"7ac44e77-9dd5-4dfa-a996-36628ef06a1c","usage":{"inputTokens":3,"outputTokens":5,"cacheReadTokens":0,"cacheWriteTokens":21593}}

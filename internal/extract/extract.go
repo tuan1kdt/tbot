@@ -11,9 +11,10 @@
 //     prose or wrapped in a ``` fence. This is `--output-format json`.
 //  2. NDJSON — one self-contained JSON object per line, the last of which
 //     has a top-level "type":"result". This is claude-code's
-//     `--output-format stream-json --verbose` (VERIFIED LIVE 2026-08-11;
-//     the shape is written down exactly once, in this package's test
-//     fixtures).
+//     `--output-format stream-json --verbose` (VERIFIED LIVE 2026-08-11)
+//     and cursor's `--output-format stream-json` (VERIFIED LIVE 2026-08-11,
+//     cursor-agent 2026.08.04-aaa8809; see docs/design/cursor-stream/PROBE.md).
+//     Both shapes are written down in this package's test fixtures.
 //
 // Detection rule: a single physical line that is, on its own, a valid JSON
 // object with a top-level string "type" equal to "result". A pretty-printed
@@ -39,12 +40,12 @@
 // object). That is the whole guarantee of this package's stream support:
 // never better on shapes it does not recognise, never worse.
 //
-// Cross-harness note: claude-code emits NDJSON; cursor deliberately stays
-// on `--output-format json` (its single-object shape is the one that is
-// live-verified, and that is not traded for an unprobed stream shape);
-// codex is a stub; mock emits whatever its script says. All of them go
-// through the one helper below, which is why cursor can be flipped to
-// stream-json later without touching this package at all.
+// Cross-harness note: claude-code and cursor both emit NDJSON via
+// stream-json; cursor's terminal result line has string `result` +
+// `session_id` + `usage` but no `total_cost_usd` (cost stays "not
+// reported"); codex is a stub; mock emits whatever its script says. All of
+// them go through the one helper below — flipping cursor required no
+// algorithm change here, only fixtures.
 //
 // Every exported function here is TOTAL over arbitrary bytes: malformed,
 // truncated, hostile or gigantic input yields a plain error or a "not
@@ -345,7 +346,7 @@ func firstBalancedObject(text string) (string, error) {
 // not a field the model authored inside the envelope. (Object would in fact
 // always miss it — it deliberately discards the wrapper and returns the
 // envelope.) cursor, codex and mock report no cost field of any kind, so for
-// them ok is always false.
+// them ok is always false (cursor's `usage` token object is not a USD cost).
 //
 // The second return is the whole point: "the harness reported nothing" and
 // "the harness reported zero" are different facts, and only one of them may

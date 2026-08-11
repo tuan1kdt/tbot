@@ -385,7 +385,8 @@ normal.
 **No new configuration.** This added no config field, no per-agent `stream`
 flag, and no environment variable — do not go looking for a knob to turn it
 on. `claude-code` is simply always invoked with `--output-format stream-json
---verbose` now.
+--verbose` now; `cursor` with `--output-format stream-json` (no `--verbose`,
+no `--stream-partial-output`).
 
 **Try it with no CLI and no API cost:** `make worker-mock` plus
 `make run-example`. `examples/critic-loop.mock.json` scripts each step's
@@ -420,17 +421,17 @@ has not actually been watched.)
   `rate_limit_event`, `result`) are live-verified; the `tool_use` and
   `tool_result` rendering is a defensive guess that degrades to a blank row
   if wrong.
-- **Not attempted:** streaming `cursor`. `cursor-agent` advertises
-  `--output-format stream-json` and `--stream-partial-output`, but neither has
-  been probed, and cursor's single-object shape is the one output shape this
-  repo confirmed with a real dogfood run — that verification is deliberately
-  not traded for an unverified one. A cursor agent's stream file is therefore
-  one JSON blob written at exit, which the panel renders as a single late row.
-  `codex` is a stub and streams nothing.
+- **Live-verified (2026-08-11 probe):** the `cursor` stream-json stdout
+  shape (`cursor-agent` 2026.08.04-aaa8809). NDJSON for both
+  `cursor-grok-4.5-high` and `gpt-5.6-sol-high`, one terminal
+  `{"type":"result",…}` matching the flat json wrapper (`result` string,
+  `session_id`, `usage`; still no `total_cost_usd`). Evidence:
+  `docs/design/cursor-stream/PROBE.md`. An end-to-end tbot run proving
+  `.stream.jsonl` grows mid-turn was not part of that probe.
 - **Worth knowing:** stream files are unrotated and uncapped, so a long
   `claude-code` turn can leave megabytes per invocation in `artifacts/` — how
   many megabytes is *unmeasured*, since the probe that verified the shape
-  printed one word.
+  printed one word. Cursor's trivial `OK` probes were 849–1588 bytes.
 
 ## Human-in-the-loop (NEED_INFO)
 

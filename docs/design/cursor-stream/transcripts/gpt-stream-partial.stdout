@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/private/var/folders/yj/1v20x68133x5x_3x7nywg24h0000gn/T/tmp.kQplF5ci1a","session_id":"0b765a18-1df0-458f-8e5e-dc221da414a3","model":"GPT-5.6 Sol 272K High","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"reply with exactly OK"}]},"session_id":"0b765a18-1df0-458f-8e5e-dc221da414a3"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"0b765a18-1df0-458f-8e5e-dc221da414a3","timestamp_ms":1786462522981}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"OK"}]},"session_id":"0b765a18-1df0-458f-8e5e-dc221da414a3"}
+{"type":"result","subtype":"success","duration_ms":6370,"duration_api_ms":6370,"is_error":false,"result":"OK","session_id":"0b765a18-1df0-458f-8e5e-dc221da414a3","request_id":"1d1829e0-13c1-4fb1-83d0-cc3e64f114de","usage":{"inputTokens":3,"outputTokens":5,"cacheReadTokens":0,"cacheWriteTokens":21593}}
