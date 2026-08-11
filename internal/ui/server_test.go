@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1372,5 +1373,38 @@ func TestRunDetail_ClosedRunActivitiesIsEmptyList(t *testing.T) {
 	// The page iterates d.activities unconditionally; a null would throw.
 	if !strings.Contains(rec.Body.String(), `"activities":[]`) {
 		t.Errorf("body is missing \"activities\":[]; a closed run must serve an empty list, not null.\nbody: %s", rec.Body.String())
+	}
+}
+
+// TestStaticAssets_ServedFromEmbed is the regression test for the blank-page
+// bug: the SPA's index.html loaded but every hashed bundle under /assets/
+// 404ed because no route served the embedded dist beyond "GET /{$}". It walks
+// the REAL embedded dist (not a fixture), so a Vite output-layout change that
+// the routes don't cover fails here instead of in a browser.
+func TestStaticAssets_ServedFromEmbed(t *testing.T) {
+	h := NewServer(nil, t.TempDir()).Routes()
+
+	assets, err := fs.Glob(webFS, "assets/*")
+	if err != nil || len(assets) == 0 {
+		t.Fatalf("embedded dist has no assets/ entries (err=%v) — did the frontend build land in web/dist?", err)
+	}
+	paths := []string{"/favicon.svg", "/icons.svg"}
+	for _, a := range assets {
+		paths = append(paths, "/"+a)
+	}
+	for _, p := range paths {
+		rec := doGET(t, h, p, nil)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", p, rec.Code)
+		}
+		if rec.Body.Len() == 0 {
+			t.Errorf("GET %s served an empty body", p)
+		}
+	}
+
+	// The per-prefix registration is deliberate: an unknown path must 404,
+	// never soft-serve the app shell.
+	if rec := doGET(t, h, "/definitely-not-a-route", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("GET /definitely-not-a-route = %d, want 404", rec.Code)
 	}
 }

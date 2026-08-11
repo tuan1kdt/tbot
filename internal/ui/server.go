@@ -55,6 +55,15 @@ func NewServer(tc temporalAPI, artifactsDir string) *Server {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
+	// The SPA's static files: Vite's hashed bundles under /assets/ plus the
+	// two root-level SVGs its index.html references. Registered per-prefix —
+	// not a catch-all "/" file server — so GET /{$} stays the only HTML
+	// route and an unknown path still 404s instead of soft-serving the app
+	// shell.
+	static := http.FileServerFS(webFS)
+	mux.Handle("GET /assets/", static)
+	mux.Handle("GET /favicon.svg", static)
+	mux.Handle("GET /icons.svg", static)
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleRunDetail)
 	mux.HandleFunc("POST /api/runs/{id}/signal", s.handleSignal)
