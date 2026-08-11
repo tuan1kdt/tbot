@@ -20,7 +20,16 @@ import (
 // harness runs. The workflow pairs this with a 1m HeartbeatTimeout, so a
 // wedged worker is detected well before Temporal's activity timeout would
 // otherwise fire.
-const heartbeatInterval = 30 * time.Second
+//
+// It stays at 30s even though Temporal throttles heartbeats to ~80% of the
+// HeartbeatTimeout (~48s) and therefore drops most of these on the floor:
+// over-ticking costs nothing locally, and it means whichever heartbeat DOES
+// get through carries a digest at most 30s stale rather than one sampled a
+// full interval ago.
+//
+// A var, not a const, solely so tests can shorten it (see export_test.go).
+// Nothing at runtime writes it.
+var heartbeatInterval = 30 * time.Second
 
 // PromptParams are the values an agent's prompt template can reference.
 type PromptParams struct {
@@ -80,10 +89,16 @@ type RunAgentOutput struct {
 // "<ArtifactsDir>/<RunID>/<AgentName>-<Invocation>.raw.json". It returns
 // that file's absolute path.
 //
+// While the harness runs it also tees the harness's stdout, as it arrives,
+// into "<ArtifactsDir>/<RunID>/<AgentName>-<Invocation>.stream.jsonl" and
+// digests the newest line into the activity heartbeat's details (see
+// streamTap and AgentHeartbeat). That is what lets the UI show a live agent
+// instead of nothing at all for up to the 30m StartToCloseTimeout.
+//
 // A harness error (unknown harness, template failure, or the harness
 // itself failing) is returned as an activity error, so Temporal's retry
 // policy handles it. The raw file is written only once the harness
-// succeeds.
+// succeeds. A stream-sink failure is NOT such an error — see openStream.
 func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOutput, error) {
 	h, err := a.Harnesses.Get(in.Harness)
 	if err != nil {
@@ -112,14 +127,43 @@ func (a *Activities) RunAgent(ctx context.Context, in RunAgentInput) (RunAgentOu
 		req.Timeout = time.Until(deadline)
 	}
 
-	stopHeartbeat := startHeartbeat(ctx)
+	// time.Now is legal here: Temporal's determinism rules bind
+	// internal/workflow, not activities, which are ordinary Go code whose
+	// result — not whose execution — is recorded in history.
+	start := time.Now()
+
+	tap, streamErr := a.openStream(in.RunID, in.AgentName, in.Invocation)
+	if streamErr != nil {
+		// Deliberately not fatal: see openStream. The run continues with no
+		// sink, which is exactly how it behaved before live output existed.
+		activity.GetLogger(ctx).Warn("RunAgent: live output unavailable, continuing without it",
+			"agent", in.AgentName, "invocation", in.Invocation, "error", streamErr)
+	} else {
+		defer tap.Close() // belt-and-braces: releases the fd on any early return
+		req.Stream = tap  // only when non-nil — a nil *streamTap in an io.Writer is not a nil Writer
+	}
+
+	stopHeartbeat := startHeartbeat(ctx, tap, start)
 	raw, err := h.Run(ctx, req)
 	stopHeartbeat()
+	// Close now rather than at return: the file's final size is what tells a
+	// tailing UI the output is complete. The sync.Once makes the deferred
+	// close above a no-op.
+	if tap != nil {
+		_ = tap.Close()
+	}
 	if err != nil {
 		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: harness %q: %w", in.Harness, err)
 	}
 
-	rawPath, err := a.writeRaw(in.RunID, in.AgentName, in.Invocation, raw)
+	// extract.ResultLine, not raw: on a stream, raw is the whole event
+	// transcript and the .stream.jsonl sink beside this file already holds it
+	// byte-for-byte. Storing the selected result line keeps the transcript on
+	// disk exactly once and keeps ValidateOutput's os.ReadFile small — the
+	// alternative scales an agent-controlled number of megabytes by two on
+	// disk and re-reads it whole in the next activity. A truncated stream has
+	// no result line and is written unchanged.
+	rawPath, err := a.writeRaw(in.RunID, in.AgentName, in.Invocation, extract.ResultLine(raw))
 	if err != nil {
 		return RunAgentOutput{}, fmt.Errorf("activities: RunAgent: %w", err)
 	}
@@ -187,8 +231,33 @@ func followupMessage(p PromptParams) string {
 
 // startHeartbeat starts a goroutine that calls activity.RecordHeartbeat
 // every heartbeatInterval until the returned stop func is called (or ctx is
-// done, whichever comes first).
-func startHeartbeat(ctx context.Context) (stop func()) {
+// done, whichever comes first). start is when the harness invocation began,
+// used only to report elapsed time.
+//
+// When tap is non-nil each heartbeat carries a tap.Status snapshot as its
+// details, which is what the UI reads back out of
+// DescribeWorkflowExecution. When it is nil (the sink failed to open) this
+// degrades to the bare heartbeat it has always sent — liveness still works,
+// only the status line is missing.
+//
+// stop DOES NOT JOIN the goroutine, and must not. activity.RecordHeartbeat
+// can block: the SDK only batches while its throttle timer is live,
+// otherwise it issues a RecordActivityTaskHeartbeat RPC under a context
+// bounded by the heartbeat throttle interval — 0.8 * HeartbeatTimeout, so
+// ~48s here (go.temporal.io/sdk internal_task_handlers.go, temporalInvoker
+// .Heartbeat/.internalHeartBeat). Waiting for the goroutine would let a slow
+// or partitioned frontend delay RunAgent's return by that long AFTER the
+// paid CLI invocation already finished, and delay a worker's graceful drain
+// with it.
+//
+// Nothing needs the join. Closing done stops further ticks; a tick already
+// in flight can only call tap.Status, which takes the tap's mutex for a
+// few-word copy and touches no file descriptor, so it cannot race
+// tap.Close. (The tap's only WRITER is os/exec's stdout copier, which
+// cmd.Wait joins inside harness.RunProcess before h.Run returns.) A
+// heartbeat that lands just after the activity returned is a failed RPC the
+// SDK swallows, which is exactly how this behaved before the tap existed.
+func startHeartbeat(ctx context.Context, tap *streamTap, start time.Time) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(heartbeatInterval)
@@ -200,11 +269,50 @@ func startHeartbeat(ctx context.Context) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				activity.RecordHeartbeat(ctx)
+				if tap != nil {
+					activity.RecordHeartbeat(ctx, tap.Status(time.Since(start)))
+				} else {
+					activity.RecordHeartbeat(ctx)
+				}
 			}
 		}
 	}()
 	return func() { close(done) }
+}
+
+// openStream creates the run's artifacts directory and opens this
+// invocation's live-output sink,
+// "<ArtifactsDir>/<runID>/<agentName>-<invocation>.stream.jsonl".
+//
+// O_TRUNC, not O_APPEND, and that is the answer to activity retries.
+// Temporal's RetryPolicy (MaximumAttempts: 3) re-runs this activity with
+// the same RunID, agent and invocation, so a retry lands on the same
+// filename. Appending would splice two attempts' NDJSON into one file: two
+// result lines, a UI tail ending on the DEAD attempt's output, and a
+// transcript that no longer matches the .raw.json written beside it (which
+// writeRaw overwrites wholesale). Truncating keeps that pair consistent.
+// Consequence for readers: this file can SHRINK, so a tail poller must
+// handle its total size going backwards.
+//
+// A partial stream file left behind by a failed attempt is kept on purpose
+// — it is exactly what a human debugging that failure wants to read.
+//
+// The error is returned, but every caller must treat it as non-fatal: live
+// output is observability bolted onto a paid CLI invocation, and failing
+// the activity over it would trip the RetryPolicy and re-invoke — re-pay
+// for — the agent.
+func (a *Activities) openStream(runID, agentName string, invocation int) (*streamTap, error) {
+	dir := filepath.Join(a.ArtifactsDir, runID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create artifacts directory %s: %w", dir, err)
+	}
+
+	path := filepath.Join(dir, fmt.Sprintf("%s-%d.stream.jsonl", agentName, invocation))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open stream sink %s: %w", path, err)
+	}
+	return &streamTap{f: f, agent: agentName}, nil
 }
 
 // writeRaw writes raw verbatim to

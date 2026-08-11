@@ -29,10 +29,74 @@ func TestObject_Success(t *testing.T) {
 
 	braceMsg := envelope("COMPLETED", `here is a { in the message`)
 
+	// done is the envelope claudeCompact (and therefore claudeStream)
+	// carries in its "result" string.
+	done := envelope("COMPLETED", "done")
+
+	// fenceEvent is an assistant event whose model-authored text contains a
+	// ``` fence and braces. It is the reason topLevelObject runs the line
+	// scan BEFORE stripFence: strip first and everything from this fence to
+	// the next one becomes "the document", discarding the result event at
+	// the end of the stream entirely.
+	fenceEvent := `{"type":"assistant","message":{"content":[{"type":"text","text":"here you go:\n` +
+		"```" + `json\n{\"status\": \"BLOCKED\"}\n` + "```" + `"}]}}`
+
+	// resultWithFencedEnvelope is a result event whose "result" string
+	// holds a fenced envelope rather than a bare one — the stream-shaped
+	// twin of the existing "wrapper whose result is a fenced envelope" row.
+	resultWithFencedEnvelope := func() string {
+		b, err := json.Marshal(map[string]any{
+			"type":       "result",
+			"subtype":    "success",
+			"session_id": "abc",
+			"result":     "```json\n" + done + "\n```",
+		})
+		if err != nil {
+			panic(err)
+		}
+		return string(b)
+	}()
+
+	// quotedResultInProse is a single result event whose "result" string is
+	// model-authored prose that happens to quote an NDJSON result line —
+	// the shape that broke when the stream fast path ran at every recursion
+	// level. The envelope it must still find is `done`.
+	quotedResultInProse := func() string {
+		prose := "Here is my envelope:\n" + done +
+			"\nFor reference, claude's last stream line looks like:\n" +
+			`{"type":"result","subtype":"success","is_error":true}` + "\n"
+		b, err := json.Marshal(map[string]any{
+			"type":           "result",
+			"result":         prose,
+			"total_cost_usd": 0.5,
+			"session_id":     "s",
+		})
+		if err != nil {
+			panic(err)
+		}
+		return string(b)
+	}()
+
 	tests := map[string]struct {
 		raw  string
 		want string
 	}{
+		"NDJSON stream unwraps the envelope from its final result event": {
+			raw:  claudeStream,
+			want: done,
+		},
+		"pretty-printed single object is untouched by the stream fast path": {
+			raw:  claudePretty,
+			want: done,
+		},
+		"a stray fence in assistant text cannot truncate the stream": {
+			raw:  fenceEvent + "\n" + claudeCompact + "\n",
+			want: done,
+		},
+		"result event whose result string is a fenced envelope": {
+			raw:  resultWithFencedEnvelope,
+			want: done,
+		},
 		"bare envelope": {
 			raw:  env,
 			want: env,
@@ -60,6 +124,18 @@ func TestObject_Success(t *testing.T) {
 		"brace inside a string value does not confuse the scanner": {
 			raw:  braceMsg,
 			want: braceMsg,
+		},
+		// REGRESSION: the NDJSON line scan must run on the outermost input
+		// only. Here the agent's own prose, inside the wrapper's "result"
+		// string, quotes a sample result line. Running the scan again while
+		// unwrapping would select that quoted sample — an object with
+		// neither "status" nor a string "result" — and turn an extraction
+		// that has always worked into a hard error, which the workflow
+		// answers by re-prompting the same PAID agent. Agents working on
+		// this repo quote exactly this line shape.
+		"inner prose quoting a result line still yields the envelope": {
+			raw:  quotedResultInProse,
+			want: done,
 		},
 	}
 
@@ -107,6 +183,21 @@ func TestObject_Errors(t *testing.T) {
 		},
 		"recursion depth overflow": {
 			raw: overflow,
+		},
+		// No result event, so this falls back to the first balanced object
+		// — the hook_started event, which has neither "status" nor a string
+		// "result". That is the SAME failure class a truncated
+		// single-object wrapper already produced: stream support adds no
+		// new error path, it just changes which object is examined.
+		"stream truncated before the result event": {
+			raw: claudeStreamTruncated,
+		},
+		// A result event can report failure. It is still selected (it is
+		// the authoritative last word on the turn) and still has no
+		// envelope, so extraction fails loudly rather than silently
+		// reaching further back for an event that looks nicer.
+		"result event reporting an execution error": {
+			raw: `{"type":"result","subtype":"error_during_execution","is_error":true}`,
 		},
 	}
 
@@ -194,6 +285,166 @@ const claudePretty = `{
 // (artifacts/019fe779-a51a-75ff-aff3-670e37cf3604/coder-0.raw.json).
 const cursorWrapper = `{"type":"result","subtype":"success","is_error":false,"duration_ms":432101,"duration_api_ms":430000,"result":"{\"status\":\"COMPLETED\",\"message\":\"done\"}","session_id":"ba1c0ffe-0000-4000-8000-000000000000","request_id":"req_123","usage":{"inputTokens":89042,"outputTokens":7645,"cacheReadTokens":838656,"cacheWriteTokens":0}}`
 
+// claudeStreamPrefix is the event prefix claude-code prints before its
+// final result line under `--output-format stream-json --verbose`.
+//
+// VERIFIED LIVE (2026-08-11): the type/subtype sequence and the fact that
+// every event carries session_id are from a real `claude -p` probe. Payload
+// fields the probe emitted but that no code here reads (timestamps, uuids,
+// token counters) are trimmed for readability.
+//
+// These fixtures are the ONLY place in the repo where the stream shape is
+// written down. If claude changes it, this is the file that must change.
+const claudeStreamPrefix = `{"type":"system","subtype":"hook_started","session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64"}
+{"type":"system","subtype":"hook_response","session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64"}
+{"type":"system","subtype":"init","cwd":"/tmp/wt/coder","session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64","tools":["Read","Edit","Bash"]}
+{"type":"assistant","message":{"model":"claude-fable-5","content":[{"type":"text","text":"ok"}]},"session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64"}
+{"type":"rate_limit_event","session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64"}
+{"type":"system","subtype":"post_turn_summary","session_id":"5e309fa3-c73d-4879-9537-76aa47af2d64"}
+`
+
+// claudeStream is a full stream: the live-probed prefix with claudeCompact
+// as its final line.
+//
+// Reusing claudeCompact verbatim is the point. The stream fixture and the
+// single-object fixture share one source of truth, so every assertion about
+// cost, session id and envelope is LITERALLY the same expected value on
+// both shapes — if the two shapes ever disagree, it is the code that
+// diverged, not the fixtures.
+const claudeStream = claudeStreamPrefix + claudeCompact + "\n"
+
+// claudeStreamTruncated is the same stream cut off before its result event:
+// a CLI that was killed, timed out, or crashed mid-turn.
+const claudeStreamTruncated = claudeStreamPrefix
+
+// claudeStreamDivergentSessionPrefix carries session_id "aaa" on its early
+// events; the result event in claudeStreamDivergentSession says "bbb". The
+// real CLI has not been observed doing this — the fixture exists to prove
+// SessionID reads the result event on purpose rather than getting the right
+// answer by accident because every event happens to agree.
+const claudeStreamDivergentSessionPrefix = `{"type":"system","subtype":"hook_started","session_id":"aaa"}
+{"type":"system","subtype":"init","session_id":"aaa","tools":[]}
+`
+
+const claudeStreamDivergentSession = claudeStreamDivergentSessionPrefix +
+	`{"type":"result","subtype":"success","session_id":"bbb","result":"{\"status\":\"COMPLETED\",\"message\":\"done\"}"}` + "\n"
+
+// TestLastStreamResult pins the NDJSON detection and selection rules. The
+// anti-false-positive rows matter as much as the positive ones: if a
+// pretty-printed single object were ever accepted here, the fast path would
+// hijack the shape the fallback already handles correctly.
+func TestLastStreamResult(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantOK  bool
+		comment string
+	}{
+		{
+			name:    "pretty-printed single object is not a stream",
+			raw:     claudePretty,
+			wantOK:  false,
+			comment: "no single line of a pretty object is valid JSON on its own",
+		},
+		{
+			name:   "compact single object is indistinguishable from a one-line stream",
+			raw:    claudeCompact,
+			want:   claudeCompact,
+			wantOK: true,
+		},
+		{
+			name:   "cursor wrapper is also a one-line type=result object",
+			raw:    cursorWrapper,
+			want:   cursorWrapper,
+			wantOK: true,
+		},
+		{
+			name:   "full stream selects exactly the final result line",
+			raw:    claudeStream,
+			want:   claudeCompact,
+			wantOK: true,
+		},
+		{
+			name:   "two result events: the last one wins",
+			raw:    `{"type":"result","n":1}` + "\n" + `{"type":"result","n":2}` + "\n",
+			want:   `{"type":"result","n":2}`,
+			wantOK: true,
+		},
+		{
+			name:   "truncated stream has no result event",
+			raw:    claudeStreamTruncated,
+			wantOK: false,
+		},
+		{
+			name:   "bare envelope has no type at all",
+			raw:    `{"status":"COMPLETED","message":"ok"}`,
+			wantOK: false,
+		},
+		{
+			name:   "trailing comma is invalid JSON and is skipped, not fatal",
+			raw:    `{"type":"result",}`,
+			wantOK: false,
+		},
+		{
+			name:   "an array is not an object",
+			raw:    `[{"type":"result"}]`,
+			wantOK: false,
+		},
+		{
+			name:   "a non-string type does not match",
+			raw:    `{"type":42}`,
+			wantOK: false,
+		},
+		{
+			name:   "a torn final line is skipped and the earlier result wins",
+			raw:    `{"type":"result","n":1}` + "\n" + `{"type":"assis`,
+			want:   `{"type":"result","n":1}`,
+			wantOK: true,
+		},
+		{
+			name:   "CRLF line endings",
+			raw:    "{\"type\":\"system\"}\r\n{\"type\":\"result\",\"n\":1}\r\n",
+			want:   `{"type":"result","n":1}`,
+			wantOK: true,
+		},
+		{
+			name:   "surrounding spaces are trimmed",
+			raw:    "   \t" + `{"type":"result","n":1}` + "  \n",
+			want:   `{"type":"result","n":1}`,
+			wantOK: true,
+		},
+		{
+			name:   "empty input",
+			raw:    "",
+			wantOK: false,
+		},
+		{
+			name:   "whitespace only",
+			raw:    "\n\n   \n\t\n",
+			wantOK: false,
+		},
+		{
+			name:   "prose lines around a result line still match",
+			raw:    "starting up\n" + `{"type":"result","n":1}` + "\nall done\n",
+			want:   `{"type":"result","n":1}`,
+			wantOK: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := lastStreamResult(tt.raw)
+			if ok != tt.wantOK {
+				t.Fatalf("lastStreamResult() ok = %v, want %v (%s)", ok, tt.wantOK, tt.comment)
+			}
+			if ok && got != tt.want {
+				t.Errorf("lastStreamResult() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCostUSD(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -277,6 +528,50 @@ func TestCostUSD(t *testing.T) {
 			name: "total_cost_usd is null",
 			raw:  `{"total_cost_usd":null}`,
 		},
+
+		// THE regression test for stream support. Before this package
+		// selected the last result line, an NDJSON transcript read as its
+		// FIRST line — {"type":"system","subtype":"hook_started",...} —
+		// which carries no total_cost_usd, so this row returned (0, false):
+		// cost accounting and budgets.cost_max_usd silently switched
+		// themselves off the moment claude-code moved to stream-json. Note
+		// the expected value is claudeCompact's, byte-identical to the
+		// single-object rows above: the shape changed, the answer must not.
+		{
+			name:      "NDJSON stream reads cost from its final result event",
+			raw:       claudeStream,
+			want:      1.9200180000000002,
+			wantKnown: true,
+		},
+		{
+			name: "stream truncated before the result event reports UNKNOWN, not $0",
+			raw:  claudeStreamTruncated,
+		},
+		{
+			name:      "an explicit zero on the result event is a real reported zero",
+			raw:       `{"type":"system","subtype":"init"}` + "\n" + `{"type":"result","total_cost_usd":0}` + "\n",
+			want:      0,
+			wantKnown: true,
+		},
+		{
+			name: "a result event with no cost field reports nothing (no fallback to earlier events)",
+			raw:  `{"type":"system","total_cost_usd":99}` + "\n" + `{"type":"result","subtype":"success"}` + "\n",
+		},
+		{
+			// Selection is by event type, never by "first cost found":
+			// a progress event carrying a cost must not outvote the
+			// authoritative cumulative total on the result event.
+			name:      "an earlier event's cost loses to the result event's",
+			raw:       `{"type":"system","total_cost_usd":99}` + "\n" + `{"type":"result","total_cost_usd":0.5}` + "\n",
+			want:      0.5,
+			wantKnown: true,
+		},
+		{
+			name:      "CRLF stream still yields the cost",
+			raw:       "{\"type\":\"system\",\"subtype\":\"init\"}\r\n" + claudeCompact + "\r\n",
+			want:      1.9200180000000002,
+			wantKnown: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -320,6 +615,31 @@ func TestSessionID(t *testing.T) {
 			raw:  "some log line\n{\"session_id\":\"abc\",\"result\":\"{}\"}",
 			want: "abc",
 		},
+		{
+			name: "full stream reads the result event's session id",
+			raw:  claudeStream,
+			want: "5e309fa3-c73d-4879-9537-76aa47af2d64",
+		},
+		{
+			// By design, not by luck: the old first-object scan would also
+			// return a value here, just the wrong one.
+			name: "the result event wins over divergent earlier events",
+			raw:  claudeStreamDivergentSession,
+			want: "bbb",
+		},
+		{
+			// Falling back to the early events is deliberate. After a turn
+			// that died before its result event, an id that pins a resume
+			// to the session that just died beats no id at all.
+			name: "truncated stream falls back to the earlier events' id",
+			raw:  claudeStreamDivergentSessionPrefix,
+			want: "aaa",
+		},
+		{
+			name: "no session id anywhere in the stream",
+			raw:  `{"type":"system","subtype":"init"}` + "\n" + `{"type":"result","subtype":"success"}` + "\n",
+			want: "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -328,4 +648,84 @@ func TestSessionID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExtractIsTotalOverGarbage is the executable form of this package's
+// central promise: every entry point is a TOTAL function over arbitrary
+// bytes. Nothing here may panic, CostUSD must answer "unknown" rather than
+// a fabricated number, SessionID must answer "" rather than nonsense, and
+// Object must return a plain error.
+//
+// This matters because the caller is the paid RunAgent activity: a panic
+// there is an activity failure, an activity failure trips a Temporal
+// RetryPolicy, and a retry re-invokes a real CLI and spends real money. A
+// malformed stream file is exactly the input most likely to appear on a run
+// that is ALREADY going badly, which is the worst possible moment to start
+// charging for retries.
+func TestExtractIsTotalOverGarbage(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"empty", ""},
+		{"whitespace only", " \t\n\r\n  \n"},
+		{"NUL bytes", "\x00\x00\x00\n\x00"},
+		{"100k open braces", strings.Repeat("{", 100_000)},
+		{"unbalanced object", `{"status":"COMPLETED"`},
+		{"stream truncated mid-string", `{"type":"assistant","message":{"content":[{"type":"text","text":"hal`},
+		{"one-megabyte single line", "{" + strings.Repeat("a", 1<<20) + "}"},
+		{"deeply nested braces", strings.Repeat("{", 1000) + strings.Repeat("}", 1000)},
+		{"invalid UTF-8", "\xff\xfe\xfd garbage \xc3\x28"},
+		{"NDJSON of nothing but empty lines", "\n\n\n\n"},
+		{"result line that is not JSON", `{"type":"result" oops}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, known := CostUSD(tt.raw); got != 0 || known {
+				t.Errorf("CostUSD() = (%v, %v), want (0, false)", got, known)
+			}
+			if got := SessionID(tt.raw); got != "" {
+				t.Errorf("SessionID() = %q, want \"\"", got)
+			}
+			if _, err := Object(tt.raw); err == nil {
+				t.Error("Object() succeeded, want an error")
+			} else if !strings.Contains(err.Error(), "extract:") {
+				t.Errorf("Object() error = %v, want it to name the package", err)
+			}
+		})
+	}
+}
+
+// FuzzExtract is the unbounded companion to TestExtractIsTotalOverGarbage:
+// the table above lists the malformed inputs a human thought of, this one
+// looks for the ones nobody did. Seeded with every real fixture in this
+// file so the mutator starts from valid shapes and works outward.
+//
+// The only invariants asserted are the ones that must hold for arbitrary
+// bytes: no panic, and a successful Object result really is valid JSON (a
+// caller that gets nil error hands the bytes straight to json.Unmarshal).
+func FuzzExtract(f *testing.F) {
+	for _, seed := range []string{
+		claudeCompact,
+		claudePretty,
+		cursorWrapper,
+		claudeStream,
+		claudeStreamTruncated,
+		claudeStreamDivergentSession,
+		"```json\n{\"status\":\"COMPLETED\"}\n```",
+		"",
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, raw string) {
+		CostUSD(raw)
+		SessionID(raw)
+		if obj, err := Object(raw); err == nil {
+			if !json.Valid(obj) {
+				t.Fatalf("Object() returned nil error but invalid JSON: %q", obj)
+			}
+		}
+	})
 }

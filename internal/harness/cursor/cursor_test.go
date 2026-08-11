@@ -1,6 +1,7 @@
 package cursor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -122,6 +123,14 @@ func TestRun_Success(t *testing.T) {
 // is passed as a trailing positional argument rather than as the value of
 // -p. cursor-agent's -p/--print is a boolean flag; passing the prompt as
 // its value would silently send an empty prompt to the CLI.
+//
+// The "--output-format json" expectation below is now also a DELIBERATE
+// REGRESSION GUARD THAT CURSOR WAS NOT FLIPPED TO stream-json. The
+// claude-code adapter was moved to --output-format stream-json --verbose
+// for live output; cursor was not, because this flat-json wrapper shape is
+// the one that is verified live (2026-08-10 dogfood) and cursor-agent's
+// stream shape has never been probed. If someone "unifies" the adapters
+// without probing, this test is what stops it. See cursor.go's Run doc.
 func TestRun_Arguments(t *testing.T) {
 	dir := t.TempDir()
 	argvFile := filepath.Join(dir, "argv.txt")
@@ -218,61 +227,125 @@ func TestRun_NonZeroExit(t *testing.T) {
 	}
 }
 
-// TestRun_TimeoutKillsProcessGroup asserts that when the CLI runs longer
-// than req.Timeout, Run returns a timeout error promptly (not by hanging
-// until the fake's sleep finishes) and that the whole child process tree is
-// actually dead afterward, not merely abandoned.
+// TestRun_TimeoutKillsProcessGroup asserts that an aborted invocation
+// returns promptly, reports a timeout as a timeout, and leaves no surviving
+// child process — the CLI subtree is actually dead, not merely abandoned.
+//
+// It is split in two on purpose, and the split is not cosmetic. Both abort
+// paths funnel through the same `case <-runCtx.Done(): killGroup(cmd)` arm
+// of harness.RunProcess, so nothing is lost by driving the process-group
+// half with ctx cancellation instead of req.Timeout — and a great deal is
+// gained: cancelling only *after* the pid file proves the child is running
+// makes the assertion causal, with no deadline for the fake's fork + exec +
+// "echo $$ > pidfile" sequence to beat. The single-test version raced a 1s
+// deadline and failed intermittently under `go test ./...` (the failure is
+// always "read pid file: no such file or directory" — the child never got
+// scheduled in time), and it got materially more likely once
+// internal/harness gained its own process-spawning stream tests running
+// concurrently with this package. See the mirror of this comment in
+// internal/harness/executil_test.go.
 func TestRun_TimeoutKillsProcessGroup(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "pid.txt")
-	script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 5\n", pidFile)
-	bin := writeFakeBinary(t, script)
+	t.Run("abort kills the whole process group", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "pid.txt")
+		script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 300\n", pidFile)
+		bin := writeFakeBinary(t, script)
 
-	// 1s: shorter values (the brief's illustrative "~200ms", and even the
-	// claude adapter's existing 500ms) flake when this package's and
-	// claudecode's identical tests race concurrently under `go test ./...`
-	// — the fake script's fork+exec+"echo $$ > pidfile" sequence (which must
-	// complete before the timeout fires, or there is no pid to check) loses
-	// the CPU under that contention. 1s keeps comfortable headroom while
-	// staying well under the "couple of seconds" budget.
-	const testTimeout = 1 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	h := New(bin)
-	start := time.Now()
-	_, err := h.Run(context.Background(), harness.RunRequest{
-		Prompt:  "x",
-		Timeout: testTimeout,
+		type result struct {
+			err     error
+			elapsed time.Duration
+		}
+		done := make(chan result, 1)
+		go func() {
+			h := New(bin)
+			start := time.Now()
+			_, err := h.Run(ctx, harness.RunRequest{Prompt: "x"})
+			done <- result{err, time.Since(start)}
+		}()
+
+		// Wait for proof of life rather than assuming it. The deadline is
+		// generous because it bounds nothing the test is asserting — it
+		// only stops a hang from becoming a hung suite.
+		pid := waitForPID(t, pidFile, done)
+
+		cancel()
+
+		var got result
+		select {
+		case got = <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Run did not return after cancellation")
+		}
+		if got.err == nil {
+			t.Fatal("Run: want an abort error, got nil")
+		}
+		if got.elapsed > 20*time.Second {
+			t.Errorf("Run took %v after cancellation, want a prompt return", got.elapsed)
+		}
+
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if killErr := syscall.Kill(pid, 0); killErr != nil {
+				break // process is gone
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d is still alive after the kill", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
-	elapsed := time.Since(start)
 
-	if err == nil {
-		t.Fatal("Run: want timeout error, got nil")
-	}
-	if !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("error %q does not say the command timed out", err.Error())
-	}
-	if elapsed > 3*time.Second {
-		t.Fatalf("Run took %v, want it to return promptly after the %v timeout", elapsed, testTimeout)
-	}
+	t.Run("timeout reports as a timeout", func(t *testing.T) {
+		bin := writeFakeBinary(t, "#!/bin/sh\nsleep 300\n")
 
-	pidData, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("read pid file: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	if err != nil {
-		t.Fatalf("parse pid %q: %v", pidData, err)
-	}
+		// Nothing here races the child: a slow fork only means the
+		// deadline fires earlier relative to it, which is exactly the case
+		// being asserted. No pid file, so no startup to lose.
+		const testTimeout = 200 * time.Millisecond
+		h := New(bin)
+		start := time.Now()
+		_, err := h.Run(context.Background(), harness.RunRequest{
+			Prompt:  "x",
+			Timeout: testTimeout,
+		})
+		elapsed := time.Since(start)
 
-	deadline := time.Now().Add(1 * time.Second)
+		if err == nil {
+			t.Fatal("Run: want timeout error, got nil")
+		}
+		if !strings.Contains(err.Error(), "timed out") {
+			t.Errorf("error %q does not say the command timed out", err.Error())
+		}
+		if elapsed > 20*time.Second {
+			t.Fatalf("Run took %v, want a prompt return after the %v timeout", elapsed, testTimeout)
+		}
+	})
+}
+
+// waitForPID blocks until pidFile holds a parseable pid and returns it. It
+// fails the test if Run returns first (nothing to kill) or if the child
+// never starts at all.
+func waitForPID[T any](t *testing.T, pidFile string, done <-chan T) int {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
 	for {
-		if killErr := syscall.Kill(pid, 0); killErr != nil {
-			break // process is gone
+		select {
+		case got := <-done:
+			t.Fatalf("Run returned (%+v) before the fake CLI wrote its pid file", got)
+		default:
+		}
+		if data, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				return pid
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("process %d is still alive after the timeout kill", pid)
+			t.Fatal("fake CLI never wrote its pid file")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -292,6 +365,39 @@ func TestRun_MalformedOutputSucceeds(t *testing.T) {
 	want := "not json at all { garbled\n"
 	if out != want {
 		t.Errorf("Run stdout = %q, want %q", out, want)
+	}
+}
+
+// TestRun_PassesStreamThrough asserts the sink is plumbed through even
+// though cursor is not on stream-json: a supplied sink receives the single
+// JSON blob the CLI prints at exit, byte-identical to Run's return value.
+//
+// That single late line is all the UI tail panel can show for a cursor
+// agent today, which is the honest consequence of DECISION 2 — and the
+// plumbing being in place is what makes flipping the argv later a one-word
+// change once somebody probes cursor-agent's stream shape.
+func TestRun_PassesStreamThrough(t *testing.T) {
+	envelope := `{"status":"COMPLETED","message":"ok"}`
+	wrapperJSON, err := json.Marshal(verifiedWrapperFixture(envelope))
+	if err != nil {
+		t.Fatalf("marshal wrapper fixture: %v", err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\ncat <<'WRAPPER_EOF'\n%s\nWRAPPER_EOF\n", wrapperJSON)
+	bin := writeFakeBinary(t, script)
+
+	var sink bytes.Buffer
+	h := New(bin)
+	out, err := h.Run(context.Background(), harness.RunRequest{Prompt: "say ok", Stream: &sink})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	want := string(wrapperJSON) + "\n"
+	if out != want {
+		t.Errorf("Run stdout = %q, want %q", out, want)
+	}
+	if sink.String() != want {
+		t.Errorf("sink = %q, want the same bytes Run returned (%q)", sink.String(), want)
 	}
 }
 

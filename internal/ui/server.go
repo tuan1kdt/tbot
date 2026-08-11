@@ -23,6 +23,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 
+	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/workflow"
 )
 
@@ -102,6 +103,26 @@ type artifactFile struct {
 	ModTime string `json:"modTime"`
 }
 
+// activityStatus is one in-flight RunAgent activity as the page sees it:
+// the decoded activities.AgentHeartbeat plus the two facts only Temporal
+// knows (which attempt this is, and when the last heartbeat landed).
+//
+// Unlike State/RunResult this struct is UI-owned and never crosses a
+// Temporal payload boundary, so it carries ordinary lowerCamel json tags.
+//
+// Every value here is at most ~48s old and often older: Temporal's activity
+// task handler throttles heartbeats to ~80% of the HeartbeatTimeout (1m, set
+// in internal/workflow/run.go), so this is a status line, not a stream. The
+// live transcript is the .stream.jsonl artifact the tail panel reads.
+type activityStatus struct {
+	Agent         string `json:"agent"`
+	Line          string `json:"line"`
+	Events        int    `json:"events"`
+	ElapsedSec    int    `json:"elapsedSec"`
+	Attempt       int32  `json:"attempt"`
+	LastHeartbeat string `json:"lastHeartbeat"` // RFC3339 UTC, "" when never
+}
+
 // runDetail composes the Temporal execution summary with the live GetState
 // snapshot (running only), the final result (closed only), and the artifact
 // files on disk. State and Result marshal workflow.State / workflow.RunResult
@@ -116,6 +137,12 @@ type runDetail struct {
 	Artifacts   []artifactFile      `json:"artifacts"`
 	Graph       *graph              `json:"graph"`
 	GraphError  string              `json:"graphError,omitempty"`
+	// Activities carries the live per-agent heartbeat status lines. It rides
+	// along on the DescribeWorkflowExecution the handler already makes — no
+	// extra Temporal round-trip — and degrades to an empty list plus
+	// ActivitiesError independently of state/result/graph.
+	Activities      []activityStatus `json:"activities"`
+	ActivitiesError string           `json:"activitiesError,omitempty"`
 }
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
@@ -147,12 +174,13 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	workflowID := r.PathValue("id")
-	info, ok := s.describe(ctx, w, workflowID)
+	resp, ok := s.describe(ctx, w, workflowID)
 	if !ok {
 		return
 	}
+	info := resp.GetWorkflowExecutionInfo()
 
-	detail := runDetail{runSummary: summarize(info), Artifacts: []artifactFile{}}
+	detail := runDetail{runSummary: summarize(info), Artifacts: []artifactFile{}, Activities: []activityStatus{}}
 	running := info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 
 	// The topology comes from the first history event for running and closed
@@ -161,6 +189,15 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 		detail.GraphError = err.Error()
 	} else {
 		detail.Graph = g
+	}
+
+	// Per-agent heartbeat status, off the Describe response already in hand.
+	// A closed run simply reports no pending activities, so this is an empty
+	// list rather than a special case.
+	if acts, err := s.pendingActivities(resp); err != nil {
+		detail.ActivitiesError = err.Error()
+	} else {
+		detail.Activities = acts
 	}
 
 	if running {
@@ -258,12 +295,13 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, ok := s.describe(ctx, w, r.PathValue("id"))
+	resp, ok := s.describe(ctx, w, r.PathValue("id"))
 	if !ok {
 		return
 	}
+	runID := resp.GetWorkflowExecutionInfo().GetExecution().GetRunId()
 
-	f, err := os.Open(filepath.Join(s.artifactsDir, info.GetExecution().GetRunId(), name))
+	f, err := os.Open(filepath.Join(s.artifactsDir, runID, name))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			http.Error(w, "artifact not found", http.StatusNotFound)
@@ -277,12 +315,31 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 	// Agent output is untrusted: always plain text, never sniffed.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// A .stream.jsonl artifact GROWS in place under a stable URL while the
+	// agent runs, and ServeContent is called with a zero modtime, so the
+	// response carries neither Last-Modified nor ETag. Without no-store a
+	// browser is free to heuristically cache the first 200 and pin the tail
+	// panel to a stale prefix for the rest of the run.
+	//
+	// On the 416 path — which is the poller's normal steady state, "no new
+	// bytes yet" — net/http's serveError DELETES this header (verified
+	// against this Go version: fs.go serveError clears Cache-Control, Etag,
+	// Last-Modified and Content-Encoding before calling http.Error). It
+	// keeps Content-Range and the nosniff header, and resets Content-Type to
+	// the same text/plain we set. That is fine: a 416 carries only a short
+	// error string, and the poller reads Content-Range, not the body.
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
-// describe fetches execution info for workflowID, writing the HTTP error
-// response itself when the lookup fails (404 for unknown IDs).
-func (s *Server) describe(ctx context.Context, w http.ResponseWriter, workflowID string) (*workflowpb.WorkflowExecutionInfo, bool) {
+// describe fetches the full Describe response for workflowID, writing the
+// HTTP error response itself when the lookup fails (404 for unknown IDs).
+//
+// It returns the whole response rather than just WorkflowExecutionInfo so
+// that handleRunDetail can read PendingActivities off the same call. That is
+// the entire reason the heartbeat status line costs no extra Temporal
+// round-trip: the page was already making this request for the summary.
+func (s *Server) describe(ctx context.Context, w http.ResponseWriter, workflowID string) (*workflowservice.DescribeWorkflowExecutionResponse, bool) {
 	resp, err := s.tc.DescribeWorkflowExecution(ctx, workflowID, "")
 	if err != nil {
 		var notFound *serviceerror.NotFound
@@ -293,7 +350,47 @@ func (s *Server) describe(ctx context.Context, w http.ResponseWriter, workflowID
 		}
 		return nil, false
 	}
-	return resp.GetWorkflowExecutionInfo(), true
+	return resp, true
+}
+
+// pendingActivities digests the RunAgent activities Temporal reports as
+// in flight into per-agent status lines.
+//
+// The agent name MUST come out of the heartbeat payload. Temporal's
+// PendingActivityInfo cannot supply it: ActivityId is a sequence number and
+// ActivityType is the literal "RunAgent" for every agent alike, so with a
+// fan-out in flight there would be no way to attribute N identical pending
+// activities to their branches. That is also why the filter below compares
+// against the activities.RunAgentActivity constant rather than a local
+// "RunAgent" string — a rename there must not silently blank this panel.
+func (s *Server) pendingActivities(resp *workflowservice.DescribeWorkflowExecutionResponse) ([]activityStatus, error) {
+	out := []activityStatus{}
+	for _, pa := range resp.GetPendingActivities() {
+		if pa.GetActivityType().GetName() != activities.RunAgentActivity {
+			continue
+		}
+		st := activityStatus{Attempt: pa.GetAttempt()}
+		if hbTime := pa.GetLastHeartbeatTime(); hbTime != nil {
+			st.LastHeartbeat = hbTime.AsTime().UTC().Format(time.RFC3339)
+		}
+		// An activity that has not heartbeated yet (just scheduled, or the
+		// harness has produced nothing in its first ~48s) has no payloads.
+		// Skip the converter entirely there: FromPayloads succeeds on nil
+		// input and leaves a zero struct, which is indistinguishable from a
+		// real heartbeat that happened to carry an empty agent name.
+		if len(pa.GetHeartbeatDetails().GetPayloads()) == 0 {
+			out = append(out, st)
+			continue
+		}
+		var hb activities.AgentHeartbeat
+		if err := converter.GetDefaultDataConverter().FromPayloads(pa.GetHeartbeatDetails(), &hb); err != nil {
+			return nil, fmt.Errorf("decode heartbeat details: %w", err)
+		}
+		st.Agent, st.Line, st.Events, st.ElapsedSec = hb.Agent, hb.Line, hb.Events, hb.ElapsedSec
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Agent < out[j].Agent })
+	return out, nil
 }
 
 // fetchGraph recovers the run's config from its first history event —

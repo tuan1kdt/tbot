@@ -26,6 +26,7 @@ flowchart TD
     cmd --> wf
     cmd --> ad
     ui --> wf
+    ui --> act
     wf --> act
     act --> hn
     act --> ex
@@ -55,10 +56,17 @@ flowchart TD
 - **`internal/activities`** — invokes harnesses, writes raw output, validates
   and extracts envelopes, manages worktrees, copies artifacts. Its
   `Activities` struct bundles what activities need across calls: a
-  `harness.Registry` and the artifacts dir root.
+  `harness.Registry` and the artifacts dir root. `RunAgent` additionally
+  opens the per-invocation stream sink and digests the newest stream line
+  into the activity's heartbeat details (see "Live agent output").
 - **`internal/harness`** — the `Harness` interface (`Name`, `Run`) plus
   `RunProcess`, which runs a CLI in its own process group so a timeout or
-  cancellation kills the whole subtree. The base package cannot import the
+  cancellation kills the whole subtree. `RunRequest.Stream` and
+  `ProcessSpec.Stream` are an optional `io.Writer` that receives the child's
+  stdout incrementally, *in addition to* the complete string `Run` returns:
+  `RunProcess` sets `cmd.Stdout = io.MultiWriter(&stdout, &nonFatalWriter{…})`
+  when a sink is set, and a nil sink leaves the return value byte-identical.
+  The base package cannot import the
   adapter subpackages (import cycle), so the canonical "register the
   always-on trio" call lives in `internal/harness/defaultset` — shared by
   `cmd/worker`'s startup and by `defaultset`'s own `KnownHarnesses` coverage
@@ -69,8 +77,19 @@ flowchart TD
   (bare JSON, markdown-fenced, or a wrapper object with the envelope buried in
   a string field) down to the envelope object, and reads the wrapper-level
   telemetry that sits *outside* the envelope: `SessionID` and `CostUSD` (see
-  "Cost accounting"). No dependencies beyond the stdlib; deliberately separate
-  from `activities` so it stays reusable and unit-testable in isolation.
+  "Cost accounting"). It accepts **two** stdout shapes and picks between them
+  itself: one JSON object (compact or pretty), or NDJSON — one self-contained
+  object per line — in which case all three entry points read the **last**
+  line whose top-level `"type"` is `"result"`. When no line qualifies the
+  behaviour is byte-for-byte what it was before NDJSON existed, and every
+  entry point stays total over arbitrary bytes (a malformed stream yields an
+  error or a "not reported" zero, never a panic). No dependencies beyond the
+  stdlib; deliberately separate from `activities` so it stays reusable and
+  unit-testable in isolation.
+- **`internal/ui`** — imports `internal/activities` for one type,
+  `AgentHeartbeat`, which it decodes out of `DescribeWorkflowExecution`'s
+  `PendingActivities[].HeartbeatDetails`. The edge is one-way and acyclic:
+  `activities` never imports `ui`.
 
 ## The state machine
 
@@ -455,6 +474,25 @@ around the model's answer, not a field the model authored, and reading only the
 outer object is what stops an agent from inventing its own cost inside the
 envelope.
 
+**On an NDJSON stream** (`claude-code`, see "Live agent output") the outermost
+object is not the first thing in the output — the first line is a
+`system/hook_started` event with no cost field at all. `CostUSD` therefore
+selects the **last** `{"type":"result",…}` line and reads that event's
+`total_cost_usd`, which is cumulative for the invocation. A stream truncated
+before its result event (a killed CLI, a crashed worker) yields `(0, false)`:
+cost UNKNOWN, never a fabricated `$0`. This is the case worth naming
+explicitly because its failure mode is silent — a scan that landed on the
+first line would return "no cost reported" for every claude-code invocation,
+and cost accounting plus `budgets.cost_max_usd` would stop working while
+appearing to work. `TestCostUSD`'s NDJSON row is the regression test for
+exactly that.
+
+`extract.SessionID` reads the same line for the same reason. Under
+`--output-format json` it happened to be correct by accident — every claude
+stream event carries `session_id`, so even a first-line scan found one — but
+reading the result event is now the deliberate contract, which keeps resume
+correct if an early event ever carries a different or empty id.
+
 It never returns an error: a missing, wrongly typed or unparseable cost yields
 `(0, false)`, because a CLI changing its telemetry keys must not be able to
 fail the paid `RunAgent` activity or trip its `MaximumAttempts: 3` retry — the
@@ -621,10 +659,29 @@ flowchart LR
 
 ## Artifacts
 
-Every agent invocation's raw harness output is unconditionally written to
+Every agent invocation's harness output is unconditionally written to
 `<ArtifactsDir>/<run-id>/<agent>-<invocation>.raw.json` (`writeRaw` in
 `internal/activities/run_agent.go`; `ArtifactsDir` defaults to `artifacts/`
-or `$TBOT_ARTIFACTS_DIR`). `PublishArtifact` adds a curated second tier: it
+or `$TBOT_ARTIFACTS_DIR`). Beside it, the same invocation's stdout is written
+*incrementally* and *in full* to
+`<ArtifactsDir>/<run-id>/<agent>-<invocation>.stream.jsonl` — visible while
+the CLI is still running rather than only after it exits. See "Live agent
+output" for why the two files coexist and what the UI does with the second
+one.
+
+**The two files are not copies of each other.** `.raw.json` holds
+`extract.ResultLine(stdout)`: for an NDJSON stream that is the selected
+`"type":"result"` line and nothing else; for any other shape (a single JSON
+object, prose, a truncated stream with no result event) it is stdout
+unchanged. The reason is size. `--output-format stream-json --verbose` makes
+stdout the whole event log — every `tool_use` input and every `tool_result`
+body, i.e. the contents of the files the agent read and wrote — which is
+bounded only by what the agent chose to do. That transcript exists exactly
+once, on the sink; storing it a second time in `.raw.json` would double an
+agent-chosen number of megabytes on disk and make `ValidateOutput`'s
+`os.ReadFile` pull the larger copy back into memory whole. Every consumer of
+`.raw.json` (`ValidateOutput`, the session id, the cost) only ever reads the
+result line anyway. `PublishArtifact` adds a curated second tier: it
 runs once per agent turn, after validation and before routing, because `diff`
 and `report` refs point at files inside the agent's worktree — which
 `CleanupWorktrees` deletes at the end of the run.
@@ -643,6 +700,117 @@ Skipping never fails the run over one bad ref. The workflow uses the
 *rewritten* artifacts from that point on, so the final `RunResult` — and
 everything the starter prints — reflects files that still exist after the
 worktrees are gone.
+
+## Live agent output
+
+Before this, the UI was blind for the whole of an agent turn. Three layers
+each buffered independently: the CLIs were invoked with `--output-format
+json` so they printed one object at exit, `RunProcess` collected stdout into
+a `bytes.Buffer` and returned only after `cmd.Wait`, and `RunAgent` wrote its
+raw artifact only after the harness succeeded. With a 30-minute
+`StartToCloseTimeout` that is up to half an hour of a run-detail page showing
+nothing but "running".
+
+Two independent mechanisms fix it, at two very different granularities.
+
+**Phase 1 — the stream file (the transcript).** `claude-code` is invoked with
+`--output-format stream-json --verbose`, unconditionally: one argv means one
+output shape, so the raw file, `internal/extract` and every test see the same
+bytes whether or not a browser happens to be watching. `RunProcess` fans
+stdout into an `io.MultiWriter` — the existing buffer plus the sink — and
+`RunAgent` points that sink at
+`<ArtifactsDir>/<run-id>/<agent>-<invocation>.stream.jsonl`. Incremental
+delivery costs nothing extra: because `cmd.Stdout` is not an `*os.File`,
+`os/exec` was already allocating a pipe and running a copy goroutine; the
+only reason nothing was visible was that the destination was memory.
+`cmd.Wait` joins that goroutine, so every byte reaches the sink before
+`RunProcess` returns, including on the timeout path.
+
+- **The shape is VERIFIED LIVE (2026-08-11 probe).** stdout is NDJSON, one
+  self-contained JSON object per line: `system/hook_started`,
+  `system/hook_response`, `system/init`, `assistant`, `rate_limit_event`,
+  `system/post_turn_summary`, then a final `{"type":"result",…}` line whose
+  fields (`result`, `session_id`, `total_cost_usd`) are identical to the
+  single object `--output-format json` used to print. That final line is what
+  `internal/extract` selects; the fixtures in
+  `internal/extract/extract_test.go` are the one place the shape is written
+  down.
+- **`cursor` is deliberately NOT streamed.** `cursor-agent` advertises
+  `--output-format stream-json` and `--stream-partial-output`, but that shape
+  has never been probed, and cursor's single-object shape is the one output
+  shape in this repo confirmed by a real dogfood run. Trading a verified shape
+  for an unverified one buys nothing here. The sink is plumbed through the
+  cursor adapter anyway, so the flip is a one-word argv change once someone
+  probes it; until then cursor's stream file is a single JSON blob written at
+  exit, which the tail panel renders fine as one late line. `codex` is a stub
+  and `mock` emits whatever its script's `chunks` say.
+- **The sink is opened `O_TRUNC`, and that is the answer to activity
+  retries.** Temporal's `MaximumAttempts: 3` re-runs the same
+  run-id/agent/invocation onto the same filename; appending would splice two
+  attempts' NDJSON into one file — two result lines, a tail showing the dead
+  attempt's ending, and a transcript no longer matching the `.raw.json` beside
+  it (which `writeRaw` already overwrites). Truncating keeps the pair
+  consistent. The consequence, which the UI poller has to handle, is that a
+  stream file can **shrink**.
+- **A partial stream file from a failed attempt is kept on purpose** — it is
+  exactly what a human debugging that failure wants to read.
+- **Stream files are unrotated and uncapped.** A long `claude-code` invocation
+  can emit megabytes per invocation, and nobody has measured how many — the
+  2026-08-11 probe was a trivial "say ok" prompt, so the volume of a real
+  coding turn is inferred from the format, not observed. `writeRaw` stores
+  only the selected result line so the transcript is not written twice (see
+  "Artifacts"), but the transcript itself is still held whole in memory by
+  `RunProcess` and still lands unrotated in `artifacts/`: see "Known gaps".
+
+**Phase 2 — the heartbeat status line (a pointer, not a transcript).** While
+the harness runs, `RunAgent`'s heartbeat carries a small details payload,
+`activities.AgentHeartbeat{Agent, Line, Events, ElapsedSec}`. `Line` is the
+newest stream line digested to one short string (`Edit(src/foo.go)`,
+`Bash(go test ./...)`, `system/init`), capped at 120 bytes inside the tap
+rather than by any caller, and sanitized — it is model-authored, untrusted
+text that ends up in Temporal mutable state, a browser DOM node and a log
+line.
+
+- **`Agent` must be carried in the payload**, never derived by the reader from
+  Temporal's `PendingActivityInfo`: the `ActivityId` is a sequence number and
+  the `ActivityType` is just `"RunAgent"`, so with a fan-out in flight there
+  is no other way to attribute N identical pending activities to branches.
+- **It is ~48s-granular, by design.** `RunAgent` records a heartbeat every
+  30s, but Temporal's activity task handler throttles heartbeats to ~80% of
+  the `HeartbeatTimeout` (1m, `internal/workflow/run.go`), so the server sees
+  roughly one every 48 seconds. Over-ticking is free and keeps the payload
+  fresh; it does not make this a stream. Read every field as "as of the last
+  heartbeat that got through". The stream file is the stream; this is the
+  glance you get without opening it.
+- **Payload size is the constraint that shapes the whole design.** Details are
+  re-sent on every heartbeat and returned on every
+  `DescribeWorkflowExecution`, so this carries scalars and never the
+  transcript, the last assistant message, or any accumulated text.
+
+**Neither mechanism may fail a run.** A sink write must never fail or block
+`RunProcess` — an error returned to `os/exec` stops its copy goroutine
+draining the pipe, so the child wedges on a full pipe until the 30-minute
+timeout — hence `harness.nonFatalWriter`, which always reports a full,
+successful write. Independently, a stream open or write failure must never
+fail the `RunAgent` activity: an activity error trips `MaximumAttempts: 3`
+and re-invokes a paid CLI, so a full disk would triple the bill for a run
+that was working. `openStream` failure is logged and the turn proceeds with
+no sink at all. The two never-failing writers are deliberately redundant:
+one belongs to *any* sink, the other to the file.
+
+**Nothing about this is configurable.** No new config field, no per-agent
+`stream` flag, no env var, and no change to `internal/workflow` — the
+`GetState` query, `State`, `RunResult` and the activity options are all
+byte-identical to before. Streaming is simply always on for `claude-code`.
+
+**Status.** The claude-code NDJSON shape is live-verified (above). The
+Phase 2 path end to end — `RecordHeartbeat(details)` →
+`DescribeWorkflowExecution` → `PendingActivities[].HeartbeatDetails` →
+decoded `AgentHeartbeat` → the status line — is **spec-implemented,
+UNVERIFIED LIVE**: it is exercised only by fakes in
+`internal/ui/server_test.go` and by the Temporal test environment in
+`internal/activities/run_agent_test.go`. The existence of a working tail
+panel does not mean the status line has been watched against a real worker.
 
 ## The embedded web UI
 
@@ -673,7 +841,55 @@ JSON API every 2 s:
   `State.WaitingSignal` as the signal name in the latter case).
 - `GET /api/runs/{workflowID}/artifacts/{name}` — serves an artifact file
   as `text/plain; nosniff` (agent output is untrusted), rejecting any name
-  that isn't a plain basename.
+  that isn't a plain basename. It is served with `http.ServeContent`, so it
+  has always honoured HTTP `Range` — which is what the live output panel
+  tails, rather than a bespoke streaming endpoint. It also sets
+  `Cache-Control: no-store`: a stream file grows in place under a stable URL
+  and `ServeContent` is called with a zero modtime, so the response carries
+  neither `Last-Modified` nor `ETag`, and without `no-store` a browser may
+  heuristically cache the first 200 and pin the panel to a stale prefix
+  forever.
+
+**The live output panel** (run detail) tails
+`<agent>-<invocation>.stream.jsonl` through that endpoint: a first
+`Range: bytes=-65536` suffix request, then `Range: bytes=<offset>-` per poll,
+driven by the page's existing 2-second interval — no second timer, no SSE, no
+WebSocket. Three response codes carry the protocol, and getting them wrong is
+how this feature would look broken while working:
+
+- **416 is the steady state, not an error.** "No new bytes since `offset`" is
+  by far the most common answer, and it must be handled before any generic
+  error path and must never touch the connection banner, or a perfectly
+  healthy run flashes "unreachable" every two seconds. Its
+  `Content-Range: bytes */T` also carries the current size, which is how the
+  panel notices a file that **shrank** (an activity retry re-opened the sink
+  `O_TRUNC`) and rewinds its offset to 0.
+- **200 on `Range: bytes=0-` against a zero-length file** — `net/http` bypasses
+  the no-overlap error for an empty file, and that is exactly the "sink opened,
+  the CLI has not written yet" window.
+- **404** — the sink file does not exist yet.
+
+Only the **selected** tab is tailed, one artifact fetch per poll, because the
+artifact handler calls `DescribeWorkflowExecution` per request: a wide fan-out
+must not multiply the page's Temporal load by its width. Each line is digested
+in the browser into a `tag`/`text` pair (tool name and its one allowlisted
+input field — never `JSON.stringify(input)`, which is how a status row becomes
+a 40KB row) and reaches the DOM only through `textContent`. That digester and
+the Go one behind the heartbeat are separate on purpose and must not be merged:
+different allowlists, different caps, different consumers.
+
+**The status line** (one row per in-flight agent in the live-state panel) rides
+on the `DescribeWorkflowExecution` the detail page already makes — no extra
+Temporal round trip and no new method on the UI's `temporalAPI` interface. The
+handler filters `PendingActivities` to `activities.RunAgentActivity` and
+decodes each one's `HeartbeatDetails` with the SDK's default data converter
+into an `activities.AgentHeartbeat`. It degrades independently of
+state/result/graph: a pending activity that has not heartbeated yet becomes an
+entry with an empty line (the converter is deliberately not called on empty
+payloads, which would yield a zero struct indistinguishable from a real one),
+and an undecodable payload sets `activitiesError` and still returns 200. The
+`~48s` update cadence is normal (see "Live agent output"); the page only flags
+staleness past 90 seconds.
 
 Design constraints worth knowing: the UI lives inside the worker, so no
 worker means no UI (without a worker nothing runs anyway) and it always
@@ -698,9 +914,14 @@ Verified live (2026-08-10, mock harness): run list, run detail for running
 and completed runs, the `NEED_INFO` answer form resuming a paused run
 end-to-end, and artifact listing/viewing. Not yet exercised through the UI:
 `waiting_signal` edges (the form logic exists and is unit-tested; the pause
-itself was only driven via `cmd/signal` in earlier dogfood runs) and
+itself was only driven via `cmd/signal` in earlier dogfood runs);
 degraded mode with the worker down (unit-tested only, and inherently hard
-to see — the UI dies with the worker that hosts it).
+to see — the UI dies with the worker that hosts it); and everything added by
+"Live agent output" — the tail panel and the heartbeat status line are
+covered by Go tests over the JSON and the `Range` responses served to the
+browser, but this repo has no JavaScript test runtime, so what the page draws
+from them has only ever been read, and no browser has been pointed at a
+running worker to watch it.
 
 ## Known constraints
 
@@ -716,7 +937,15 @@ to see — the UI dies with the worker that hosts it).
   notices a wedged worker well before `StartToCloseTimeout`. On the process
   side, `harness.RunProcess` starts every CLI in its own process group
   (`Setpgid`) so cancellation can `SIGKILL` the whole subtree, not just the
-  direct child.
+  direct child. That kill is not airtight — it cannot reach a process that
+  joined the group after the signal fired, nor one that called `setsid` — and
+  an escapee still holds the stdout/stderr pipes it inherited, which `cmd.Wait`
+  waits on for EOF. `cmd.WaitDelay` (5s, see `waitDelay` in
+  `internal/harness/executil.go`) is what keeps that from becoming an activity
+  stuck until `StartToCloseTimeout`: after the child exits, Wait gives the
+  pipes at most that long, then closes them and returns. This was a real,
+  reproducible hang, not a hypothetical — `TestRunProcess_TimeoutWithStream
+  StillKillsGroup` reproduced it about half the time under `go test -race`.
 - **Headless full-auto flags.** Both real adapters disable every interactive
   approval prompt — `claude-code` via `--dangerously-skip-permissions`,
   `cursor` via `--trust --force` — because no human is at a keyboard in a
@@ -743,6 +972,49 @@ to see — the UI dies with the worker that hosts it).
   fails contained, not silently: `Run` hands back raw stdout
   unconditionally, so a mismatch surfaces as an `extract`/`ValidateOutput`
   failure that the validation-retry loop reports back to the agent.
+- **`claude-code`'s NDJSON stream shape is verified live** (2026-08-11 probe:
+  `claude -p … --output-format stream-json --verbose`), including that its
+  final `{"type":"result",…}` line carries the same `result`/`session_id`/
+  `total_cost_usd` fields the old single-object shape did. That probe is the
+  sole evidence; it has not been re-run since, and a CLI upgrade that changed
+  the event vocabulary would surface as `extract`/`ValidateOutput` failures
+  routed back through the validation-retry loop, or — for the digesters — as
+  blander status lines, never as a crash.
+- **The heartbeat status line is spec-implemented and UNVERIFIED LIVE.** The
+  whole path — `RecordHeartbeat` details → `DescribeWorkflowExecution` →
+  `PendingActivities[].HeartbeatDetails` → decoded `AgentHeartbeat` → the
+  rendered row — is exercised only by fakes in `internal/ui/server_test.go`
+  and by Temporal's test environment in
+  `internal/activities/run_agent_test.go`. No browser has watched it against
+  a real worker. Specific unknowns: the actual observed cadence (the ~48s
+  figure is Temporal's documented ~80%-of-`HeartbeatTimeout` throttle, not a
+  measurement), whether a real `claude-code` transcript's digests read
+  usefully, and what a fan-out's N concurrent pending activities look like on
+  the page. The tail panel below it is the mechanism that *is* demoable
+  without a real CLI (`make worker-mock`); the status line is not, because
+  the mock harness finishes long before a heartbeat is throttled through.
+- **The `cursor` stream path is not attempted.** `cursor-agent` advertises
+  `--output-format stream-json` and `--stream-partial-output`; neither has
+  been probed, so cursor keeps `--output-format json` and its stream file is
+  one blob written at exit. This is a deliberate refusal to trade the repo's
+  one live-verified output shape for an unverified one, not an oversight —
+  the sink is already plumbed through the adapter, so the flip is a one-word
+  argv change plus extract fixtures once someone probes it.
+- **Stream volume is unmeasured, and unbounded in memory.** `--output-format
+  stream-json --verbose` makes `claude-code`'s stdout the full event
+  transcript, including every `tool_use` input and every `tool_result` body,
+  so its size is set by what the agent chose to do rather than by the size of
+  its final answer. Nobody has measured a real coding turn: the 2026-08-11
+  probe printed "ok". Two consequences. On disk, `<agent>-<invocation>
+  .stream.jsonl` is unrotated, uncapped and never expired (`artifacts/` has no
+  retention policy); `writeRaw` stores only the selected result line, so the
+  transcript is written once rather than twice, but once is still unbounded.
+  In memory, `harness.RunProcess` still buffers the whole of stdout in a
+  `bytes.Buffer` with no ceiling and `RunAgent` holds the result as a string,
+  so a very long turn is resident in the worker twice over. Capping the buffer
+  was considered and rejected for now: a truncated head would corrupt the
+  single-object shapes `cursor` and `mock` produce. The honest next step is to
+  measure a real turn and record the number here.
 - **`codex` is a stub.** It loads and validates in config
   (`config.KnownHarnesses` lists it) and registers at worker startup, but
   its `Run` always returns an error naming the agent that selected it.

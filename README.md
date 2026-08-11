@@ -13,8 +13,10 @@ worktrees, and artifacts.
 **What works today:** the config loader and its two-layer validation; the
 workflow interpreter (state machine, validation-retry, critic-loop and
 need-info budgets, `GetState` query); the `mock` harness (scripted, no CLI
-or API key needed) and both real harnesses — **`claude-code`**, whose JSON
-output shape was confirmed against a live `claude` invocation, and
+or API key needed) and both real harnesses — **`claude-code`**, whose output
+shape was confirmed against live `claude` invocations (the single-object
+`--output-format json` shape, and on 2026-08-11 the NDJSON
+`--output-format stream-json --verbose` shape it is invoked with today), and
 **`cursor`**, whose output shape was confirmed live on 2026-08-10 by a
 dogfood run in which `cursor-agent` implemented a tbot feature end-to-end
 with zero validation retries (see the architecture doc's "Known gaps" for
@@ -22,8 +24,10 @@ the observed wrapper shape); per-agent git worktrees with branch-chaining
 and cleanup; `PublishArtifact`, which copies an agent's `diff`/`report`
 artifacts out of its worktree before cleanup so they survive the run;
 worker/starter/signal CLIs; a minimal web UI embedded in the worker
-(run list, run detail with live `GetState`, artifacts, and an answer form
-for paused runs — live-verified end-to-end against the mock harness); and a
+(run list, run detail with live `GetState`, artifacts, a live output panel
+that tails the running agent's stdout, and an answer form for paused runs —
+live-verified end-to-end against the mock harness, except the per-agent
+heartbeat status line, see "Live agent output" below); and a
 live-verified crash-resume property (a killed worker resumes a run with no
 duplicated work) plus a live-verified `NEED_INFO` human-in-the-loop
 pause/resume/escalate cycle.
@@ -158,10 +162,14 @@ the schema — "disabled" is expressed by leaving the key out, not by writing a
 zero that would read as a $0 limit. No shipped example config sets it.
 
 **Accounted cost is only what a harness itself reported.** tbot reads the USD
-figure a CLI prints on its own output wrapper (`total_cost_usd`). It never
+figure a CLI prints on its own output wrapper (`total_cost_usd`) — for
+`claude-code`'s NDJSON output (see "Live agent output"), the one on the final
+`{"type":"result",…}` line, which is cumulative for that invocation. It never
 converts tokens to dollars, has no price table, and has no per-model breakdown
 — so a harness that reports no cost contributes nothing to the total, and an
-absent cost is never read as a real `$0.00`.
+absent cost is never read as a real `$0.00`. An invocation whose stream was
+cut short before its result line (a killed CLI, a crashed worker) reports
+cost *unknown*, never a fabricated `$0`.
 
 That has a consequence worth stating plainly, because it decides whether this
 budget protects you at all:
@@ -267,8 +275,9 @@ This registers the `mock` harness (loaded from
 `RunAgent`/`ValidateOutput` activities, then serves the `tbot` task queue.
 It also serves tbot's own web UI at `http://127.0.0.1:8484` — a run list,
 per-run detail (live state, result, artifacts, a live workflow graph with
-agents, edges, and loop counts), and an answer box for runs paused on
-`NEED_INFO` or an external signal.
+agents, edges, and loop counts, and a live output panel tailing the running
+agent's stdout — see "Live agent output"), and an answer box for runs paused
+on `NEED_INFO` or an external signal.
 
 **Terminal 3 — run the example workflow:**
 
@@ -300,7 +309,13 @@ which means *unknown*, not zero.
 name is the Temporal *run* ID printed by the starter, not the workflow ID).
 For the example config that means four files once the run completes:
 `coder-0.raw.json`, `tester-0.raw.json`, `coder-1.raw.json`,
-`tester-1.raw.json`. `artifacts/` is gitignored.
+`tester-1.raw.json`. Beside each of them is a
+`<agent>-<invocation>.stream.jsonl` holding that invocation's **full** stdout,
+written *while* the agent runs rather than after it finishes — that is what
+the UI's live output panel tails (see "Live agent output"). The `.raw.json`
+beside it holds only the final `"type":"result"` line of that stream (the
+whole file, unchanged, for harnesses that print a single object), so a long
+transcript is stored once rather than twice. `artifacts/` is gitignored.
 
 If an agent's envelope names `diff` or `report` artifacts (files inside its
 worktree), the `PublishArtifact` activity copies them into
@@ -309,6 +324,83 @@ before the run's worktrees are cleaned up — see "Artifacts" in
 [`docs/architecture.md`](docs/architecture.md) for exactly what gets
 rewritten, skipped, and why. `branch` artifacts need no such rescue: cleanup
 deliberately keeps a run's branches.
+
+## Live agent output
+
+An agent turn can take half an hour (`StartToCloseTimeout` is 30 minutes).
+The run-detail page used to show nothing at all for that whole time. Two
+things now fill the gap, and they are worth telling apart because they update
+at wildly different rates.
+
+**The live output panel** is the transcript. Every agent invocation's stdout
+is written incrementally to
+`artifacts/<run-id>/<agent>-<invocation>.stream.jsonl`, and the run-detail
+page tails that file (through the ordinary artifact endpoint, using HTTP
+`Range` requests on the existing 2-second poll — no new endpoint, no
+WebSocket). Each line is digested to one row: `Read(main.go)`,
+`Bash(go test ./...)`, a snippet of what the model said, the final
+`result · $0.1794`. One tab per agent currently running; a "raw" link opens
+the untouched file. The panel is hidden entirely when a run has no stream
+files, so nothing about older runs looks different.
+
+**The status line** is a pointer, not a transcript: one row per in-flight
+agent in the live-state panel, reading e.g. `agent · coder    Edit(src/foo.go)
+· 41 events · 73s`. It rides on the activity's Temporal heartbeat, and
+Temporal throttles heartbeats to roughly 80% of the 1-minute
+`HeartbeatTimeout` — so it refreshes about **every 48 seconds by design**.
+That is a status line, not a stream; the panel above is where the detail is.
+The page only flags a gap as `(stale)` after 90 seconds, because ~48 is
+normal.
+
+**No new configuration.** This added no config field, no per-agent `stream`
+flag, and no environment variable — do not go looking for a knob to turn it
+on. `claude-code` is simply always invoked with `--output-format stream-json
+--verbose` now.
+
+**Try it with no CLI and no API cost:** `make worker-mock` plus
+`make run-example`. `examples/critic-loop.mock.json` scripts each step's
+`chunks` (realistic `system/init`, `tool_use` and assistant-text lines) with
+a `chunk_delay_ms` between them, and the mock's final wrapper line is a real
+`"type":"result"` event — so the stream file is written a line at a time,
+ending the way a real `claude-code` stream ends, which is what the panel is
+designed to render incrementally. (Designed to: see below for what has and
+has not actually been watched.)
+
+### What is verified, and what isn't
+
+- **Live-verified (2026-08-11 probe):** the `claude-code` stream shape itself.
+  `claude -p … --output-format stream-json --verbose` emits NDJSON, one JSON
+  object per line, ending in a `{"type":"result",…}` line carrying the same
+  `result`, `session_id` and `total_cost_usd` fields the old single-object
+  output did. That final line is what tbot parses for the envelope, the
+  session ID and the accounted cost.
+- **Spec-implemented, UNVERIFIED LIVE:** the heartbeat status line, end to
+  end. Heartbeat details → `DescribeWorkflowExecution` → the rendered row is
+  exercised only by Go tests with fake Temporal responses. No browser has
+  watched it against a real worker, and the ~48s cadence is Temporal's
+  documented throttle rather than something measured here.
+- **Half-verified: the live output panel itself.** Its *server* side is
+  covered by Go tests — the stream file's path and contents, and the `Range`
+  responses (206, the degenerate 206 an empty file returns, 416, 404) the
+  browser polls for. Its *browser* side is not: this repo has no JavaScript
+  test runtime, so the tailing, the line digest and the rows it draws have
+  only ever been read, never executed, and no browser has been pointed at a
+  running worker to watch a panel fill in. Within that digest, the event
+  shapes the 2026-08-11 probe observed (`system`, assistant text,
+  `rate_limit_event`, `result`) are live-verified; the `tool_use` and
+  `tool_result` rendering is a defensive guess that degrades to a blank row
+  if wrong.
+- **Not attempted:** streaming `cursor`. `cursor-agent` advertises
+  `--output-format stream-json` and `--stream-partial-output`, but neither has
+  been probed, and cursor's single-object shape is the one output shape this
+  repo confirmed with a real dogfood run — that verification is deliberately
+  not traded for an unverified one. A cursor agent's stream file is therefore
+  one JSON blob written at exit, which the panel renders as a single late row.
+  `codex` is a stub and streams nothing.
+- **Worth knowing:** stream files are unrotated and uncapped, so a long
+  `claude-code` turn can leave megabytes per invocation in `artifacts/` — how
+  many megabytes is *unmeasured*, since the probe that verified the shape
+  printed one word.
 
 ## Human-in-the-loop (NEED_INFO)
 

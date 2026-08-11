@@ -1,8 +1,10 @@
 package mock
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -322,6 +324,189 @@ func TestRun_ResumeWithMatchingSessionSucceeds(t *testing.T) {
 	}
 	if env := decodeEnvelope(t, out); env.Message != "second" {
 		t.Errorf("envelope = %+v, want message=second", env)
+	}
+}
+
+// TestRun_EmitsChunks asserts the scripted chunks reach req.Stream in
+// order, each newline-terminated, with the wrapper as the FINAL line.
+//
+// Wrapper-last mirrors real claude NDJSON (whose last line is the result
+// object), so the mock exercises the same last-result-line extract path as
+// the real CLI instead of a shape nothing else produces.
+func TestRun_EmitsChunks(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks []string
+	}{
+		{
+			name:   "no chunks still ends on the wrapper line",
+			chunks: nil,
+		},
+		{
+			name:   "single chunk",
+			chunks: []string{`{"type":"system","subtype":"init"}`},
+		},
+		{
+			name: "realistic tool-use sequence",
+			chunks: []string{
+				`{"type":"system","subtype":"init","tools":["Read","Edit"]}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"main.go"}}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}`,
+			},
+		},
+		{
+			name:   "chunks are written verbatim, even malformed ones",
+			chunks: []string{`{"type":"system"`, `not json at all`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := New(Script{
+				"coder": {{
+					Envelope: config.Envelope{Status: config.StatusCompleted, Message: "first"},
+					Chunks:   tt.chunks,
+				}},
+			})
+
+			var sink bytes.Buffer
+			out, err := h.Run(context.Background(), harness.RunRequest{
+				AgentName: "coder", Invocation: 0, Stream: &sink,
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			want := ""
+			for _, c := range tt.chunks {
+				want += c + "\n"
+			}
+			want += out + "\n"
+			if sink.String() != want {
+				t.Errorf("sink = %q, want %q", sink.String(), want)
+			}
+
+			lines := strings.Split(strings.TrimSuffix(sink.String(), "\n"), "\n")
+			if got := lines[len(lines)-1]; got != out {
+				t.Errorf("last stream line = %q, want the wrapper %q", got, out)
+			}
+		})
+	}
+}
+
+// TestRun_NilStreamUnchanged pins that chunks are observational only: with
+// no sink, Run's return value is byte-identical whether or not the step
+// declares chunks. Nothing downstream may be able to tell that someone was
+// watching.
+func TestRun_NilStreamUnchanged(t *testing.T) {
+	env := config.Envelope{Status: config.StatusCompleted, Message: "first"}
+
+	plain := New(Script{"coder": {{Envelope: env}}})
+	chunked := New(Script{"coder": {{
+		Envelope: env,
+		Chunks:   []string{`{"type":"system","subtype":"init"}`, `{"type":"assistant"}`},
+	}}})
+
+	req := harness.RunRequest{AgentName: "coder", Invocation: 0}
+	plainOut, err := plain.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Run without chunks: %v", err)
+	}
+	chunkedOut, err := chunked.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Run with chunks: %v", err)
+	}
+	if plainOut != chunkedOut {
+		t.Errorf("Run with chunks = %q, want byte-identical to without (%q)", chunkedOut, plainOut)
+	}
+}
+
+// TestRun_ChunkDelayHonoursCancellation asserts the inter-chunk pause uses
+// the same ctx-aware wait as DelayMS: a cancelled context aborts mid-stream
+// with ctx.Err() instead of sleeping out the whole script.
+func TestRun_ChunkDelayHonoursCancellation(t *testing.T) {
+	h := New(Script{
+		"coder": {{
+			Envelope:     config.Envelope{Status: config.StatusCompleted},
+			Chunks:       []string{"a", "b", "c", "d"},
+			ChunkDelayMS: 500,
+		}},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	var sink bytes.Buffer
+	start := time.Now()
+	_, err := h.Run(ctx, harness.RunRequest{AgentName: "coder", Invocation: 0, Stream: &sink})
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed >= 4*500*time.Millisecond {
+		t.Errorf("Run took %v, want a prompt return well before the full scripted chunk delay", elapsed)
+	}
+	// The chunks written before cancellation stay written: a partial
+	// stream is exactly what a human debugging an aborted run needs.
+	if got := sink.String(); got != "a\n" {
+		t.Errorf("sink = %q, want the one chunk written before the deadline (%q)", got, "a\n")
+	}
+}
+
+// TestRun_ChunkDelayHonoured asserts the pause actually happens, so a demo
+// script really produces output over time rather than one instant burst.
+func TestRun_ChunkDelayHonoured(t *testing.T) {
+	h := New(Script{
+		"coder": {{
+			Envelope:     config.Envelope{Status: config.StatusCompleted},
+			Chunks:       []string{"a", "b"},
+			ChunkDelayMS: 30,
+		}},
+	})
+
+	var sink bytes.Buffer
+	start := time.Now()
+	if _, err := h.Run(context.Background(), harness.RunRequest{
+		AgentName: "coder", Invocation: 0, Stream: &sink,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// Two chunks: one gap between them, one before the wrapper line.
+	if elapsed := time.Since(start); elapsed < 60*time.Millisecond {
+		t.Errorf("Run returned after %v, want at least 60ms of scripted chunk delay", elapsed)
+	}
+}
+
+// TestLoadScript_ParsesChunks asserts the new fields round-trip through a
+// script file, which is how examples/critic-loop.mock.json drives the
+// `make worker-mock` demo.
+func TestLoadScript_ParsesChunks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "script.json")
+	const content = `{
+		"coder": [
+			{
+				"envelope": {"status": "COMPLETED", "message": "ok"},
+				"chunk_delay_ms": 300,
+				"chunks": ["{\"type\":\"system\",\"subtype\":\"init\"}", "{\"type\":\"assistant\"}"]
+			}
+		]
+	}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	script, err := LoadScript(path)
+	if err != nil {
+		t.Fatalf("LoadScript: %v", err)
+	}
+	step := script["coder"][0]
+	if step.ChunkDelayMS != 300 {
+		t.Errorf("ChunkDelayMS = %d, want 300", step.ChunkDelayMS)
+	}
+	if len(step.Chunks) != 2 || step.Chunks[0] != `{"type":"system","subtype":"init"}` {
+		t.Errorf("Chunks = %q, want the two scripted stream lines", step.Chunks)
 	}
 }
 

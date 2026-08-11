@@ -1,10 +1,38 @@
 {
   "coder": [
-    { "envelope": { "status": "COMPLETED", "message": "Implemented fizzbuzz in main.go" } },
-    { "envelope": { "status": "COMPLETED", "message": "Fixed the multiples-of-15 case" } }
+    {
+      "envelope": { "status": "COMPLETED", "message": "Implemented fizzbuzz in main.go" },
+      "chunk_delay_ms": 300,
+      "chunks": [
+        "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/tmp/tbot-demo\",\"session_id\":\"mock-session-coder\",\"tools\":[\"Read\",\"Edit\",\"Write\",\"Bash\"]}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Reading the existing implementation first.\"}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"main.go\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"main.go\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"go test ./...\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Tests pass. Writing the envelope.\"}]}}"
+      ]
+    },
+    {
+      "envelope": { "status": "COMPLETED", "message": "Fixed the multiples-of-15 case" },
+      "chunk_delay_ms": 300,
+      "chunks": [
+        "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/tmp/tbot-demo\",\"session_id\":\"mock-session-coder\",\"tools\":[\"Read\",\"Edit\",\"Write\",\"Bash\"]}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{\"pattern\":\"i%15\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"main.go\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"go test ./...\"}}]}}"
+      ]
+    }
   ],
   "tester": [
-    { "envelope": { "status": "BUG_DETECTED", "message": "fizzbuzz(15) returned \"Fizz\", expected \"FizzBuzz\"" } },
+    {
+      "envelope": { "status": "BUG_DETECTED", "message": "fizzbuzz(15) returned \"Fizz\", expected \"FizzBuzz\"" },
+      "chunk_delay_ms": 300,
+      "chunks": [
+        "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/tmp/tbot-demo\",\"session_id\":\"mock-session-tester\",\"tools\":[\"Read\",\"Bash\"]}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"go test ./... -run FizzBuzz -v\"}}]}}",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Case 15 fails: got Fizz, want FizzBuzz.\"}]}}"
+      ]
+    },
     { "envelope": { "status": "TESTED", "message": "All 12 cases pass" }, "delay_ms": 15000 }
   ]
 }

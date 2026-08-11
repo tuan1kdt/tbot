@@ -49,6 +49,15 @@ tr.row:hover{background:var(--hair-2)}
 #answer button:disabled{opacity:.45;cursor:default}
 .back{display:inline-block;margin-bottom:14px;font-size:11px}
 pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
+/* Live output tail. overflow-wrap:anywhere is load-bearing, not cosmetic:
+   one unbroken 50KB token in agent output must not blow out the page width. */
+.stail{max-height:340px;overflow:auto;background:var(--sunk);border:1px solid var(--hair-2);border-radius:4px;padding:8px 10px}
+.srow{display:flex;gap:8px}
+.stag{color:var(--gold);white-space:nowrap}
+.stxt{color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere;flex:1}
+.stabs{display:flex;gap:6px;margin-bottom:8px}
+.stab{cursor:pointer;border:1px solid var(--hair);border-radius:3px;padding:2px 8px;font-size:11px}
+.stab.on{border-color:var(--gold);color:var(--gold)}
 #d-graph svg{display:block;width:100%;height:auto;max-height:420px}
 .gedge{fill:none;stroke:var(--ink-3);stroke-width:1.2}
 .gedge.dashed{stroke-dasharray:4 4}
@@ -74,6 +83,7 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
     <div id="d-error"></div>
     <div class="panel" id="d-graph" hidden></div>
     <div class="panel" id="d-state" hidden></div>
+    <div class="panel" id="d-stream" hidden></div>
     <div class="panel" id="answer" hidden>
       <h2 id="answer-title">Answer</h2>
       <textarea id="answer-text" placeholder="Answer the agent — this sends a Temporal signal and resumes the workflow…"></textarea>
@@ -147,6 +157,20 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
     return a.CostKnown ? '$' + a.CostUSD.toFixed(4) + ' accounted' : 'unknown — no harness reported a cost';
   }
 
+  // ---------------------------------------------------------------------
+  // UNTRUSTED-OUTPUT RULE — read this before touching anything below.
+  //
+  // Everything the live output panel and the per-agent status line render is
+  // model-authored CLI output: the tag and text of every digested row, the
+  // raw-line fallback, d.activities[].line / .agent, and the stream artifact
+  // file names. ALL of it reaches the DOM through el()/textContent — never
+  // innerHTML, never insertAdjacentHTML, never string-concatenated markup.
+  //
+  // The one attribute built from a name is the "raw" link's href, via
+  // encodeURIComponent, exactly like the artifacts panel. The server keeps
+  // serving these files as text/plain; charset=utf-8 with nosniff.
+  // ---------------------------------------------------------------------
+
   var conn = document.getElementById('conn');
   var views = { list: document.getElementById('view-list'), detail: document.getElementById('view-detail') };
   var currentWf = null;   // workflow ID when on the detail view
@@ -166,6 +190,11 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       document.getElementById('d-state').hidden = true;
       document.getElementById('d-result').hidden = true;
       document.getElementById('d-files').hidden = true;
+      // Tail state is per-run and keyed by file name only, so it MUST be
+      // dropped when the route changes — two runs can both have coder-0.
+      document.getElementById('d-stream').hidden = true;
+      tails = {}; tailPick = null; tailTarget = null;
+      if (streamBox) streamBox.textContent = '';
       document.getElementById('d-head').textContent = '';
       document.getElementById('d-error').textContent = '';
     }
@@ -467,6 +496,375 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
     return root;
   }
 
+  // =====================================================================
+  // Live output panel
+  //
+  // Transport: the EXISTING artifact endpoint plus HTTP Range. No SSE, no
+  // WebSocket, no bespoke streaming route. http.ServeContent already speaks
+  // Range, so tailing a growing <agent>-<invocation>.stream.jsonl is just
+  // "ask for the bytes past where I stopped", driven by the page's existing
+  // 2s poll.
+  //
+  // 416 is the STEADY STATE of that conversation, not an error: most polls
+  // find no new bytes. It must be handled before any generic error path and
+  // must never touch the conn banner, or a perfectly healthy run flashes
+  // "unreachable" every two seconds.
+  //
+  // Only the SELECTED tab is tailed. Each artifact request costs the server
+  // one DescribeWorkflowExecution, so tailing every branch of a wide fan-out
+  // would multiply Temporal traffic by the fan-out width for no benefit —
+  // the user can only read one panel at a time.
+  // =====================================================================
+
+  var TAIL_WINDOW = 65536;   // first fetch asks for the last 64KB only
+  var TAIL_MAX_ROWS = 300;   // rows kept in memory per stream file
+  var TAIL_MAX_CHARS = 300;  // per-row text cap
+
+  var tails = {};            // stream file name -> tail state
+  var tailPick = null;       // agent name the user clicked, if any
+  var tailInflight = false;  // one artifact fetch at a time, like `inflight`
+  var tailTarget = null;     // {wf, name, running} the next tick should fetch
+
+  // attempt is the Temporal activity attempt the rows were collected from.
+  // It is the RESTART signal: RunAgent reopens the same
+  // <agent>-<invocation>.stream.jsonl with O_TRUNC on every retry, so a
+  // retried attempt refills the file from zero. Size alone cannot detect
+  // that — a retry that has already written past the old offset by the time
+  // the next poll lands reports a LARGER total, and the panel would splice
+  // the retry's middle onto the dead attempt's rows.
+  function newTail(){
+    return { offset:0, pending:'', rows:[], missing:false, done:false, started:false, attempt:0 };
+  }
+
+  function resetTail(tail){
+    tail.offset = 0; tail.rows = []; tail.pending = ''; tail.started = false; tail.done = false;
+  }
+
+  // byteLen: Range offsets are BYTE offsets. A JS string length counts UTF-16
+  // code units, so a single non-ASCII character in agent output would desync
+  // the offset permanently and the panel would never advance again.
+  function byteLen(s){
+    return new TextEncoder().encode(s).length;
+  }
+
+  function collapse(s){ return String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function clip(s){
+    s = collapse(s);
+    return s.length > TAIL_MAX_CHARS ? s.slice(0, TAIL_MAX_CHARS - 3) + '...' : s;
+  }
+
+  // Tool inputs worth showing, in priority order. Deliberately an ALLOWLIST:
+  // JSON.stringify(input) is how a one-line status row becomes a 40KB row
+  // holding a whole file's contents.
+  var TOOL_INPUT_KEYS = ['file_path','command','pattern','path','url','description'];
+  function toolArg(input){
+    if (!input || typeof input !== 'object') return '';
+    for (var i = 0; i < TOOL_INPUT_KEYS.length; i++){
+      var v = input[TOOL_INPUT_KEYS[i]];
+      if (typeof v === 'string' && v) return v;
+    }
+    return '';
+  }
+  function isArray(v){ return Object.prototype.toString.call(v) === '[object Array]'; }
+
+  // digestLine turns ONE NDJSON line into zero or more {tag, text} rows.
+  //
+  // It is TOTAL: a torn or non-JSON line degrades to a raw row rather than
+  // throwing, because a throw here would kill the whole render loop and
+  // freeze the page on a partial write. Every field read is guarded — this
+  // is untrusted CLI output, not a schema we control.
+  //
+  // Which shapes are actually known: the 2026-08-11 probe observed
+  // system/<subtype>, assistant with `text` content blocks, rate_limit_event
+  // and the final result event — those branches are live-verified. The
+  // assistant `tool_use` block and the `user` tool_result arm are NOT: they
+  // are the shapes a coding turn is expected to emit, written defensively so
+  // that a wrong guess renders an empty row instead of throwing. Anything
+  // else falls through to the unknown-type row at the bottom. Do not promote
+  // the unprobed branches to "verified" without a probe.
+  //
+  // cursor is deliberately NOT streamed (it keeps --output-format json), so
+  // its stream file is one late JSON blob, which lands here as a single
+  // `result` row — correct, just not incremental.
+  //
+  // This is a SEPARATE digester from the Go one in
+  // internal/activities/stream.go, on purpose: that one feeds a ~120-byte
+  // Temporal heartbeat payload, this one feeds a scrollable panel. They have
+  // different budgets and must not be merged.
+  function digestLine(line){
+    var ev;
+    try { ev = JSON.parse(line); } catch (e) { return [{ tag:'raw', text: clip(line) }]; }
+    if (!ev || typeof ev !== 'object' || isArray(ev)) return [{ tag:'raw', text: clip(line) }];
+
+    switch (ev.type){
+      case 'system':
+        return [{ tag:'system', text: clip(ev.subtype) }];
+      case 'assistant': {
+        var blocks = (ev.message || {}).content;
+        if (!isArray(blocks)) return [];
+        var rows = [];
+        blocks.forEach(function(b){
+          b = b || {};
+          if (b.type === 'text') rows.push({ tag:'assistant', text: clip(b.text) });
+          else if (b.type === 'tool_use') rows.push({ tag: clip(b.name) || 'tool', text: clip(toolArg(b.input)) });
+        });
+        return rows;
+      }
+      case 'user': {
+        // Tool results come back as `user` events. Shape UNPROBED — kept
+        // because falling through would draw one empty `user` row per tool
+        // call, which is most of a coding turn's transcript.
+        var ublocks = (ev.message || {}).content;
+        if (!isArray(ublocks)) return [];
+        var urows = [];
+        ublocks.forEach(function(b){
+          b = b || {};
+          if (b.type !== 'tool_result') return;
+          var body = typeof b.content === 'string' ? b.content : '';
+          urows.push({ tag:'tool_result', text: clip((b.is_error ? 'error: ' : '') + body) });
+        });
+        return urows;
+      }
+      case 'result': {
+        var parts = [collapse(ev.subtype) || 'done'];
+        if (typeof ev.total_cost_usd === 'number') parts.push('$' + ev.total_cost_usd.toFixed(4));
+        if (typeof ev.duration_ms === 'number') parts.push(ev.duration_ms + 'ms');
+        if (ev.is_error) parts.push('ERROR');
+        return [{ tag:'result', text: parts.join(' · ') }];
+      }
+      case 'rate_limit_event':
+        return [{ tag:'rate limit', text: clip(ev.subtype) }];
+    }
+    // Unknown event type: degrade to a dim one-word row rather than dropping
+    // it, so a new upstream event kind is visible instead of invisible.
+    return [{ tag: clip(ev.type) || 'event', text: '' }];
+  }
+
+  function absorb(tail, text){
+    if (!text) return;
+    tail.pending += text;
+    var lines = tail.pending.split('\n');
+    tail.pending = lines.pop(); // trailing element is an incomplete line
+    lines.forEach(function(line){
+      if (!line.trim()) return;
+      digestLine(line).forEach(function(row){ tail.rows.push(row); });
+    });
+    if (tail.rows.length > TAIL_MAX_ROWS) tail.rows = tail.rows.slice(tail.rows.length - TAIL_MAX_ROWS);
+  }
+
+  var CR_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/;
+  var CR_UNSAT = /^bytes \*\/(\d+)$/;
+
+  // applyTail folds one artifact response into a tail's state. Split out of
+  // tailFetch so the status contract is readable in one screen.
+  function applyTail(tail, res, text){
+    var cr = res.headers.get('Content-Range') || '';
+    if (res.status === 206){
+      var m = CR_RANGE.exec(cr);
+      var first = !tail.started;
+      tail.started = true; tail.missing = false; tail.done = false;
+      if (m){
+        // Content-Range is AUTHORITATIVE for the next offset. Never derive
+        // it from the body length.
+        tail.offset = parseInt(m[2], 10) + 1;
+        if (first && parseInt(m[1], 10) > 0){
+          // A suffix range lands mid-line; drop the partial head so the
+          // first rendered row is a whole JSON object.
+          var nl = text.indexOf('\n');
+          text = nl < 0 ? '' : text.slice(nl + 1);
+        }
+      }
+      // No Content-Range match: the only shape that reaches here is the
+      // degenerate 206 net/http returns for a SUFFIX range against a
+      // zero-length file — status 206, "bytes 0--1/0", empty body — which is
+      // exactly the first poll of a just-opened sink. Leaving offset at 0
+      // makes the next poll ask for `bytes=0-`, which is the 200 case below.
+      // Deriving the offset from the body length instead would be wrong for
+      // a suffix range (it is a length, not a file position) and would
+      // permanently desync the tail.
+      absorb(tail, text);
+      return;
+    }
+    if (res.status === 200){
+      // Whole file, no Range applied: a Range-stripping proxy, or `bytes=0-`
+      // against a zero-length file (net/http bypasses errNoOverlap there and
+      // answers 200 with an empty body) — the window between "sink opened"
+      // and "harness wrote its first line".
+      tail.started = true; tail.missing = false; tail.done = false;
+      tail.rows = []; tail.pending = '';
+      tail.offset = byteLen(text);
+      absorb(tail, text);
+      return;
+    }
+    if (res.status === 416){
+      // NO NEW BYTES. The normal steady state — NOT an error, and explicitly
+      // handled before any generic error path so it can never reach `conn`.
+      tail.started = true; tail.missing = false; tail.done = true;
+      var u = CR_UNSAT.exec(cr);
+      // `bytes */T` reports the file's current size. T below the offset we
+      // have already read means the file SHRANK: a retried attempt truncated
+      // it and has not yet caught up. Rewind and re-read from the top on the
+      // next tick rather than showing the dead attempt's ending forever. (A
+      // retry that runs PAST the old offset before the next poll never gets
+      // here at all — renderStream's attempt check is what catches that one.)
+      if (u && parseInt(u[1], 10) < tail.offset) resetTail(tail);
+      return;
+    }
+    if (res.status === 404){
+      // The sink has not been created yet (activity not started, or an
+      // agent that ran before this feature existed).
+      tail.missing = true;
+      return;
+    }
+    // Anything else: keep the rows we already have.
+  }
+
+  function tailFetch(wf, name){
+    var tail = tails[name] || (tails[name] = newTail());
+    // Suffix range on the first fetch: a long claude run's stream file can
+    // be megabytes and only the end is interesting.
+    var range = tail.started ? 'bytes=' + tail.offset + '-' : 'bytes=-' + TAIL_WINDOW;
+    tailInflight = true;
+    fetch('/api/runs/' + encodeURIComponent(wf) + '/artifacts/' + encodeURIComponent(name),
+          { cache: 'no-store', headers: { 'Range': range } })
+      .then(function(res){
+        return res.text().then(function(text){ return { res: res, text: text }; });
+      })
+      .then(function(r){
+        if (wf !== currentWf) return;  // route changed mid-flight
+        applyTail(tail, r.res, r.text);
+        if (streamBox) renderTail(streamBox, tail);
+      })
+      .catch(function(){
+        // A transient network failure keeps the rows already on screen. The
+        // main poll owns the conn banner; the tail must never write to it.
+      })
+      .finally(function(){ tailInflight = false; });
+  }
+
+  function tailTick(){
+    if (tailInflight || !tailTarget) return;
+    var tail = tails[tailTarget.name];
+    // A closed run whose file we have read to the end needs no more polls.
+    if (tail && tail.done && !tailTarget.running) return;
+    tailFetch(tailTarget.wf, tailTarget.name);
+  }
+
+  // streamFiles picks which stream artifacts deserve a tab.
+  //
+  // The name is <agent>-<invocation>.stream.jsonl with a GREEDY agent part,
+  // so an agent literally named "review-2" parses as agent "review-2",
+  // invocation 0 — not agent "review", invocation 2.
+  function streamFiles(d){
+    var byAgent = {};
+    (d.artifacts || []).forEach(function(f){
+      var m = /^(.+)-(\d+)\.stream\.jsonl$/.exec(f.name);
+      if (!m) return;
+      var agent = m[1], inv = parseInt(m[2], 10);
+      // One file per (agent, invocation); a looped agent has several. Only
+      // the newest matters — the panel is about what is happening now.
+      if (!byAgent[agent] || byAgent[agent].inv < inv){
+        byAgent[agent] = { agent: agent, inv: inv, name: f.name, modTime: f.modTime || '' };
+      }
+    });
+    var all = Object.keys(byAgent).sort().map(function(k){ return byAgent[k]; });
+    if (!all.length) return [];
+
+    // Same active-agent rule renderGraph uses: ActiveAgents while a fan-out
+    // is in flight, else the single CurrentAgent.
+    var st = d.state;
+    var want = [];
+    if (st) want = (st.ActiveAgents && st.ActiveAgents.length) ? st.ActiveAgents : (st.CurrentAgent ? [st.CurrentAgent] : []);
+    var picked = [];
+    want.forEach(function(a){ if (byAgent[a]) picked.push(byAgent[a]); });
+    if (picked.length) return picked;
+
+    // Closed run, or a running one between agents: the newest file by mtime.
+    all.sort(function(a, b){ return a.modTime < b.modTime ? 1 : (a.modTime > b.modTime ? -1 : 0); });
+    return [all[0]];
+  }
+
+  var streamPanel = document.getElementById('d-stream');
+  var streamTabs = null, streamBox = null, streamLink = null;
+
+  // The tail box is built ONCE and kept across polls. Recreating it every
+  // two seconds would reset scrollTop and make the panel unreadable.
+  function ensureStreamPanel(){
+    if (streamBox) return;
+    var h = el('h2', null, 'Live output');
+    streamLink = el('a', 'dim', 'raw');
+    streamLink.target = '_blank';
+    streamLink.style.marginLeft = '10px';
+    h.appendChild(streamLink);
+    streamPanel.appendChild(h);
+    streamTabs = el('div', 'stabs');
+    streamPanel.appendChild(streamTabs);
+    streamBox = el('div', 'stail');
+    streamPanel.appendChild(streamBox);
+  }
+
+  function renderTail(box, tail){
+    // Autoscroll only if the user was already parked at the bottom —
+    // scrolling back to read something must not be yanked away every poll.
+    var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.textContent = '';
+    if (!tail.rows.length){
+      box.appendChild(el('div', 'dim', tail.missing ? 'waiting for output…' : 'no output yet'));
+    } else {
+      tail.rows.forEach(function(row){
+        var r = el('div', 'srow');
+        r.appendChild(el('span', 'stag', row.tag));
+        r.appendChild(el('span', 'stxt', row.text));
+        box.appendChild(r);
+      });
+    }
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderStream(d){
+    var files = streamFiles(d);
+    if (!files.length){
+      // No stream artifacts at all: a pre-feature run, or a cursor/codex-only
+      // run. The panel stays hidden and the page looks exactly as it did.
+      streamPanel.hidden = true;
+      tailTarget = null;
+      return;
+    }
+    ensureStreamPanel();
+    streamPanel.hidden = false;
+
+    // The user's pick wins for as long as that agent still has a tab.
+    var sel = null;
+    files.forEach(function(f){ if (f.agent === tailPick) sel = f; });
+    if (!sel) sel = files[0];
+
+    streamTabs.textContent = '';
+    files.forEach(function(f){
+      var tab = el('span', 'stab' + (f === sel ? ' on' : ''), f.agent);
+      // Re-render immediately AND kick a fetch, so switching tabs does not
+      // sit on "no output yet" until the next 2s poll.
+      tab.addEventListener('click', function(){ tailPick = f.agent; renderStream(d); tailTick(); });
+      streamTabs.appendChild(tab);
+    });
+
+    streamLink.href = '/api/runs/' + encodeURIComponent(d.workflowId) + '/artifacts/' + encodeURIComponent(sel.name);
+    tailTarget = { wf: d.workflowId, name: sel.name, running: d.status === 'running' };
+
+    // Drop the rows if Temporal retried this agent's activity. The retry
+    // reopens the same file with O_TRUNC, so everything already on screen
+    // describes a transcript that no longer exists — and if the retry has
+    // written past the old offset by the next poll, the Range read would
+    // splice its middle onto the dead attempt's rows with no visible seam.
+    var tail = tails[sel.name] || (tails[sel.name] = newTail());
+    var attempt = 0;
+    (d.activities || []).forEach(function(a){ if (a.agent === sel.agent) attempt = a.attempt || 0; });
+    if (attempt){
+      if (tail.attempt && attempt !== tail.attempt) resetTail(tail);
+      tail.attempt = attempt;
+    }
+    renderTail(streamBox, tail);
+  }
+
   function renderDetail(d){
     var head = document.getElementById('d-head');
     head.textContent = '';
@@ -478,7 +876,7 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
 
     var errBox = document.getElementById('d-error');
     errBox.textContent = '';
-    [d.stateError, d.resultError, d.graphError].forEach(function(msg){
+    [d.stateError, d.resultError, d.graphError, d.activitiesError].forEach(function(msg){
       if (msg) errBox.appendChild(el('div', 'err', msg));
     });
 
@@ -517,6 +915,28 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
       // config that never uses a fan-out edge, so this row simply never
       // appears there.
       if ((st.ActiveAgents || []).length) row('active branches', st.ActiveAgents.join(', '));
+      // One status line per in-flight RunAgent activity, decoded server-side
+      // from the activity's heartbeat details. This is a STATUS LINE, not a
+      // stream: Temporal throttles heartbeats to ~80% of the 1m
+      // HeartbeatTimeout, so each of these is refreshed roughly every 48s.
+      // The Live output panel below is the incremental view.
+      // Rendered in the order the server sent them (it sorts by agent name);
+      // every row is labelled with its agent, so no second ordering pass is
+      // worth its own code.
+      (d.activities || []).forEach(function(a){
+        var wrap = el('span');
+        // An activity that has not heartbeated yet carries no line at all.
+        wrap.appendChild(el('span', null, a.line || 'starting…'));
+        var meta = ' · ' + a.events + ' events · ' + a.elapsedSec + 's';
+        // attempt > 1 is worth showing loudly: Temporal's RetryPolicy
+        // re-invoked a PAID CLI.
+        if (a.attempt > 1) meta += ' · attempt ' + a.attempt;
+        // ~48s between heartbeats is NORMAL (see above), so 90s is the first
+        // genuinely suspicious gap.
+        if (a.lastHeartbeat && Date.now() - Date.parse(a.lastHeartbeat) > 90000) meta += ' (stale)';
+        wrap.appendChild(el('span', 'dim', meta));
+        row('agent · ' + (a.agent || '?'), wrap);
+      });
       row('loop budget left', String(st.BudgetRemaining));
       // Cost lives next to the loop budget: both answer "how much of what I
       // allowed has this run used?".
@@ -623,6 +1043,11 @@ pre{margin:6px 0 0;white-space:pre-wrap;color:var(--ink-2)}
         fPanel.appendChild(line);
       });
     }
+
+    // Live output last: it needs d.artifacts and d.state, and its poll rides
+    // on the page's existing 2s setInterval — no second timer.
+    renderStream(d);
+    tailTick();
   }
 
   window.addEventListener('hashchange', route);

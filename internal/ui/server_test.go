@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/tuanla/tbot/internal/activities"
 	"github.com/tuanla/tbot/internal/config"
 	"github.com/tuanla/tbot/internal/workflow"
 )
@@ -189,6 +191,45 @@ func execInfo(workflowID, runID, typeName string, status enumspb.WorkflowExecuti
 
 func describeResp(info *workflowpb.WorkflowExecutionInfo) *workflowservice.DescribeWorkflowExecutionResponse {
 	return &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: info}
+}
+
+// describeRespPending is describeResp plus in-flight activities. Kept
+// separate rather than folded into describeResp so every pre-existing test
+// compiles and asserts exactly what it did before.
+func describeRespPending(info *workflowpb.WorkflowExecutionInfo, pending ...*workflowpb.PendingActivityInfo) *workflowservice.DescribeWorkflowExecutionResponse {
+	return &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: info, PendingActivities: pending}
+}
+
+// pendingRunAgent builds a PendingActivityInfo for a RunAgent activity whose
+// heartbeat details are encoded with the SAME data converter
+// activity.RecordHeartbeat uses. That is the point of the helper: it proves
+// the UI decodes what a real worker actually writes, not a hand-rolled shape.
+func pendingRunAgent(t *testing.T, hb activities.AgentHeartbeat, attempt int32, lastHB time.Time) *workflowpb.PendingActivityInfo {
+	t.Helper()
+	payloads, err := converter.GetDefaultDataConverter().ToPayloads(hb)
+	if err != nil {
+		t.Fatalf("encode AgentHeartbeat: %v", err)
+	}
+	return &workflowpb.PendingActivityInfo{
+		ActivityId:        "1",
+		ActivityType:      &commonpb.ActivityType{Name: activities.RunAgentActivity},
+		Attempt:           attempt,
+		HeartbeatDetails:  payloads,
+		LastHeartbeatTime: timestamppb.New(lastHB),
+	}
+}
+
+// doGET issues a GET with arbitrary request headers. doJSON cannot: the tail
+// poller lives or dies on the Range header.
+func doGET(t *testing.T, h http.Handler, target string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("GET", target, strings.NewReader(""))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 func doJSON(t *testing.T, h http.Handler, method, target, body string, out any) *httptest.ResponseRecorder {
@@ -900,5 +941,436 @@ func TestRunDetail_CostAbsentOnPreFeatureRun(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"CostKnown":false`) {
 		t.Errorf("body is missing \"CostKnown\":false; the page could not tell absent from zero.\nbody: %s", rec.Body.String())
+	}
+}
+
+// streamRunServer wires a server whose only run is tbot-1/run-1 with the
+// given files already on disk under the run's artifacts directory.
+func streamRunServer(t *testing.T, files map[string]string) http.Handler {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "run-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, "run-1", name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Date(2026, 8, 11, 10, 0, 0, 0, time.UTC)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil)), nil
+		},
+	}
+	return NewServer(fake, dir).Routes()
+}
+
+// streamContent is a three-line stand-in for a real .stream.jsonl: the point
+// is the byte offsets, not the JSON.
+const streamContent = "{\"type\":\"system\",\"subtype\":\"init\"}\n" +
+	"{\"type\":\"assistant\"}\n" +
+	"{\"type\":\"result\",\"subtype\":\"success\"}\n"
+
+// TestArtifactContent_ServesRangeRequests fences the exact HTTP contract the
+// tail poller is built on. It is a stdlib-behavior fence, not a formality:
+// the poller's whole design (suffix range first, byte offsets afterwards,
+// 416 as the steady state) is unimplementable if any row here changes.
+func TestArtifactContent_ServesRangeRequests(t *testing.T) {
+	size := len(streamContent)
+	mid := size / 2
+	h := streamRunServer(t, map[string]string{"coder-0.stream.jsonl": streamContent})
+
+	tests := []struct {
+		name      string
+		rangeHdr  string
+		wantCode  int
+		wantBody  string
+		wantRange string
+	}{
+		{
+			name:      "suffix range gives the tail",
+			rangeHdr:  "bytes=-8",
+			wantCode:  http.StatusPartialContent,
+			wantBody:  streamContent[size-8:],
+			wantRange: fmt.Sprintf("bytes %d-%d/%d", size-8, size-1, size),
+		},
+		{
+			// THE steady state: the poller has read everything and asks for
+			// bytes past EOF. 416 + "bytes */<size>" is how it learns the
+			// file has not grown, and how it detects a shrink after an
+			// activity retry reopened the sink with O_TRUNC.
+			name:      "offset at EOF is unsatisfiable, not empty",
+			rangeHdr:  fmt.Sprintf("bytes=%d-", size),
+			wantCode:  http.StatusRequestedRangeNotSatisfiable,
+			wantRange: fmt.Sprintf("bytes */%d", size),
+		},
+		{
+			name:      "open-ended range from a mid offset",
+			rangeHdr:  fmt.Sprintf("bytes=%d-", mid),
+			wantCode:  http.StatusPartialContent,
+			wantBody:  streamContent[mid:],
+			wantRange: fmt.Sprintf("bytes %d-%d/%d", mid, size-1, size),
+		},
+		{
+			name:     "no range gives the whole file",
+			wantCode: http.StatusOK,
+			wantBody: streamContent,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			headers := map[string]string{}
+			if tt.rangeHdr != "" {
+				headers["Range"] = tt.rangeHdr
+			}
+			rec := doGET(t, h, "/api/runs/tbot-1/artifacts/coder-0.stream.jsonl", headers)
+			if rec.Code != tt.wantCode {
+				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Range"); got != tt.wantRange {
+				t.Errorf("Content-Range = %q, want %q", got, tt.wantRange)
+			}
+			if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Error("missing X-Content-Type-Options: nosniff (agent output must never be sniffed)")
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+				t.Errorf("Content-Type = %q, want text/plain", ct)
+			}
+			if tt.wantCode == http.StatusRequestedRangeNotSatisfiable {
+				// net/http's serveError clears Cache-Control on the error
+				// path. Harmless — a 416 has no content to cache — but
+				// asserted so a future Go change is noticed here rather
+				// than as a mysteriously stuck panel.
+				return
+			}
+			if got := rec.Body.String(); got != tt.wantBody {
+				t.Errorf("body = %q, want %q", got, tt.wantBody)
+			}
+			if rec.Header().Get("Accept-Ranges") != "bytes" {
+				t.Error("missing Accept-Ranges: bytes")
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store (a growing file under a stable URL with no ETag/Last-Modified must not be cached)", got)
+			}
+		})
+	}
+}
+
+// TestArtifactContent_EmptyStreamFile covers the window between "RunAgent
+// opened the sink" and "the harness wrote its first line". Neither range
+// below produces a 416, so the poller must survive both without stalling.
+//
+// The suffix row is the one that matters: it is the range the page's FIRST
+// fetch of any stream file actually sends, and net/http answers it on a
+// zero-length file with a DEGENERATE 206 — "bytes 0--1/0", which no sane
+// Content-Range parser matches. The client must therefore treat an
+// unparseable 206 Content-Range as "nothing read, offset unchanged" rather
+// than deriving an offset from the body.
+func TestArtifactContent_EmptyStreamFile(t *testing.T) {
+	tests := []struct {
+		name        string
+		rangeHeader string
+		wantCode    int
+		wantCR      string
+	}{
+		{
+			name:        "suffix range (what the page sends first)",
+			rangeHeader: "bytes=-65536",
+			wantCode:    http.StatusPartialContent,
+			wantCR:      "bytes 0--1/0",
+		},
+		{
+			name:        "offset range (what the page sends after)",
+			rangeHeader: "bytes=0-",
+			wantCode:    http.StatusOK,
+			wantCR:      "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := streamRunServer(t, map[string]string{"coder-0.stream.jsonl": ""})
+			rec := doGET(t, h, "/api/runs/tbot-1/artifacts/coder-0.stream.jsonl", map[string]string{"Range": tt.rangeHeader})
+			if rec.Code != tt.wantCode {
+				t.Fatalf("status = %d, want %d for a zero-length file; body: %s", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Range"); got != tt.wantCR {
+				t.Errorf("Content-Range = %q, want %q", got, tt.wantCR)
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("body = %q, want empty", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestRunDetail_ListsStreamArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "run-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{
+		"coder-0.raw.json":     `{"status":"COMPLETED"}`,
+		"coder-0.stream.jsonl": streamContent,
+		"coder-1.stream.jsonl": streamContent + streamContent,
+	}
+	for name, content := range written {
+		if err := os.WriteFile(filepath.Join(dir, "run-1", name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := time.Date(2026, 8, 11, 10, 0, 0, 0, time.UTC)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil)), nil
+		},
+		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
+			return fakeEncodedValue{state: workflow.State{Phase: "running", CurrentAgent: "coder"}}, nil
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+
+	var resp struct {
+		Artifacts []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"artifacts"`
+	}
+	rec := doJSON(t, NewServer(fake, dir).Routes(), "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	got := map[string]int64{}
+	for _, a := range resp.Artifacts {
+		got[a.Name] = a.Size
+	}
+	if len(got) != len(written) {
+		t.Fatalf("artifacts = %+v, want all of %v", resp.Artifacts, written)
+	}
+	for name, content := range written {
+		if got[name] != int64(len(content)) {
+			t.Errorf("%s size = %d, want %d", name, got[name], len(content))
+		}
+	}
+}
+
+// runDetailActivities is the wire shape of the per-agent status lines.
+type runDetailActivities struct {
+	Activities []struct {
+		Agent         string `json:"agent"`
+		Line          string `json:"line"`
+		Events        int    `json:"events"`
+		ElapsedSec    int    `json:"elapsedSec"`
+		Attempt       int32  `json:"attempt"`
+		LastHeartbeat string `json:"lastHeartbeat"`
+	} `json:"activities"`
+	ActivitiesError string          `json:"activitiesError"`
+	State           json.RawMessage `json:"state"`
+}
+
+// heartbeatServer serves one running run whose Describe response carries the
+// given pending activities.
+func heartbeatServer(t *testing.T, st workflow.State, pending ...*workflowpb.PendingActivityInfo) http.Handler {
+	t.Helper()
+	start := time.Date(2026, 8, 11, 10, 0, 0, 0, time.UTC)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeRespPending(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, start, nil), pending...), nil
+		},
+		queryFn: func(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error) {
+			return fakeEncodedValue{state: st}, nil
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+	return NewServer(fake, t.TempDir()).Routes()
+}
+
+func TestRunDetail_HeartbeatStatusSurfaces(t *testing.T) {
+	lastHB := time.Date(2026, 8, 11, 10, 1, 13, 0, time.UTC)
+	h := heartbeatServer(t,
+		workflow.State{Phase: "running", CurrentAgent: "coder"},
+		pendingRunAgent(t, activities.AgentHeartbeat{
+			Agent: "coder", Line: "Edit(src/foo.go)", Events: 41, ElapsedSec: 73,
+		}, 1, lastHB),
+	)
+
+	var resp runDetailActivities
+	rec := doJSON(t, h, "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.ActivitiesError != "" {
+		t.Fatalf("activitiesError = %q, want empty", resp.ActivitiesError)
+	}
+	if len(resp.Activities) != 1 {
+		t.Fatalf("activities = %+v, want exactly one entry", resp.Activities)
+	}
+	a := resp.Activities[0]
+	if a.Agent != "coder" || a.Line != "Edit(src/foo.go)" || a.Events != 41 || a.ElapsedSec != 73 || a.Attempt != 1 {
+		t.Errorf("activity = %+v, want coder / Edit(src/foo.go) / 41 / 73 / attempt 1", a)
+	}
+	if a.LastHeartbeat != lastHB.Format(time.RFC3339) {
+		t.Errorf("lastHeartbeat = %q, want %q", a.LastHeartbeat, lastHB.Format(time.RFC3339))
+	}
+}
+
+// TestRunDetail_HeartbeatAbsentIsEmptyLine fences the explicit
+// len(payloads)==0 check: FromPayloads succeeds on nil input and leaves a
+// zero struct, which would be indistinguishable from a real heartbeat that
+// happened to carry an empty agent name.
+func TestRunDetail_HeartbeatAbsentIsEmptyLine(t *testing.T) {
+	h := heartbeatServer(t,
+		workflow.State{Phase: "running", CurrentAgent: "coder"},
+		&workflowpb.PendingActivityInfo{
+			ActivityId:   "1",
+			ActivityType: &commonpb.ActivityType{Name: activities.RunAgentActivity},
+			Attempt:      1,
+		},
+	)
+
+	var resp runDetailActivities
+	rec := doJSON(t, h, "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Activities) != 1 {
+		t.Fatalf("activities = %+v, want one entry even without heartbeat details", resp.Activities)
+	}
+	if resp.Activities[0].Line != "" || resp.Activities[0].Agent != "" {
+		t.Errorf("activity = %+v, want empty agent and line", resp.Activities[0])
+	}
+	if resp.Activities[0].LastHeartbeat != "" {
+		t.Errorf("lastHeartbeat = %q, want empty (never heartbeated)", resp.Activities[0].LastHeartbeat)
+	}
+	if resp.ActivitiesError != "" {
+		t.Errorf("activitiesError = %q, want empty (no details is not an error)", resp.ActivitiesError)
+	}
+}
+
+func TestRunDetail_HeartbeatUndecodableDegrades(t *testing.T) {
+	h := heartbeatServer(t,
+		workflow.State{Phase: "running", CurrentAgent: "coder"},
+		&workflowpb.PendingActivityInfo{
+			ActivityId:   "1",
+			ActivityType: &commonpb.ActivityType{Name: activities.RunAgentActivity},
+			Attempt:      1,
+			HeartbeatDetails: &commonpb.Payloads{Payloads: []*commonpb.Payload{{
+				Metadata: map[string][]byte{"encoding": []byte("json/plain")},
+				Data:     []byte("{not json"),
+			}}},
+		},
+	)
+
+	var resp runDetailActivities
+	rec := doJSON(t, h, "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (an undecodable heartbeat must degrade, not 500); body: %s", rec.Code, rec.Body.String())
+	}
+	if resp.ActivitiesError == "" {
+		t.Error("activitiesError is empty, want the decode failure surfaced")
+	}
+	if len(resp.Activities) != 0 {
+		t.Errorf("activities = %+v, want empty on a decode failure", resp.Activities)
+	}
+	if string(resp.State) == "null" || len(resp.State) == 0 {
+		t.Error("state was blanked by an activities failure; the two must degrade independently")
+	}
+}
+
+// TestRunDetail_FanoutHeartbeatOnePerBranch is the test that catches deriving
+// the agent name from PendingActivityInfo: ActivityId is a sequence number
+// and ActivityType is "RunAgent" for every branch alike, so with one agent in
+// flight the bug is invisible and with a fan-out it is fatal.
+func TestRunDetail_FanoutHeartbeatOnePerBranch(t *testing.T) {
+	now := time.Date(2026, 8, 11, 10, 2, 0, 0, time.UTC)
+	a := pendingRunAgent(t, activities.AgentHeartbeat{Agent: "reviewer-a", Line: "Read(a.go)", Events: 3, ElapsedSec: 10}, 1, now)
+	b := pendingRunAgent(t, activities.AgentHeartbeat{Agent: "reviewer-b", Line: "Bash(go test ./...)", Events: 9, ElapsedSec: 12}, 2, now)
+	a.ActivityId, b.ActivityId = "5", "6"
+
+	h := heartbeatServer(t,
+		workflow.State{Phase: "running", CurrentAgent: "coder", ActiveAgents: []string{"reviewer-a", "reviewer-b"}},
+		a, b,
+	)
+
+	var resp runDetailActivities
+	rec := doJSON(t, h, "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Activities) != 2 {
+		t.Fatalf("activities = %+v, want two entries (one per branch)", resp.Activities)
+	}
+	// Sorted by agent name.
+	if resp.Activities[0].Agent != "reviewer-a" || resp.Activities[1].Agent != "reviewer-b" {
+		t.Fatalf("agents = %q, %q; want reviewer-a, reviewer-b", resp.Activities[0].Agent, resp.Activities[1].Agent)
+	}
+	if resp.Activities[0].Line != "Read(a.go)" || resp.Activities[0].Events != 3 {
+		t.Errorf("reviewer-a = %+v, want Read(a.go) / 3 events", resp.Activities[0])
+	}
+	if resp.Activities[1].Line != "Bash(go test ./...)" || resp.Activities[1].Attempt != 2 {
+		t.Errorf("reviewer-b = %+v, want Bash(go test ./...) / attempt 2", resp.Activities[1])
+	}
+}
+
+func TestRunDetail_NonRunAgentPendingActivityIgnored(t *testing.T) {
+	now := time.Date(2026, 8, 11, 10, 2, 0, 0, time.UTC)
+	other := &workflowpb.PendingActivityInfo{
+		ActivityId:   "2",
+		ActivityType: &commonpb.ActivityType{Name: "PublishArtifact"},
+		Attempt:      1,
+	}
+	h := heartbeatServer(t,
+		workflow.State{Phase: "running", CurrentAgent: "coder"},
+		other,
+		pendingRunAgent(t, activities.AgentHeartbeat{Agent: "coder", Line: "system/init"}, 1, now),
+	)
+
+	var resp runDetailActivities
+	rec := doJSON(t, h, "GET", "/api/runs/tbot-1", "", &resp)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Activities) != 1 || resp.Activities[0].Agent != "coder" {
+		t.Fatalf("activities = %+v, want only the RunAgent entry", resp.Activities)
+	}
+}
+
+func TestRunDetail_ClosedRunActivitiesIsEmptyList(t *testing.T) {
+	start := time.Date(2026, 8, 11, 10, 0, 0, 0, time.UTC)
+	closed := start.Add(time.Minute)
+	fake := &fakeTemporal{
+		t: t,
+		describeFn: func(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+			return describeResp(execInfo("tbot-1", "run-1", "Run", enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, start, &closed)), nil
+		},
+		getFn: func(ctx context.Context, workflowID, runID string) client.WorkflowRun {
+			return fakeWorkflowRun{result: workflow.RunResult{Outcome: "COMPLETED"}}
+		},
+		historyFn: func(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator {
+			return &fakeHistoryIterator{events: []*historypb.HistoryEvent{
+				startedEvent(t, workflow.RunInput{Config: criticLoopConfig()}),
+			}}
+		},
+	}
+	rec := doJSON(t, NewServer(fake, t.TempDir()).Routes(), "GET", "/api/runs/tbot-1", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	// The page iterates d.activities unconditionally; a null would throw.
+	if !strings.Contains(rec.Body.String(), `"activities":[]`) {
+		t.Errorf("body is missing \"activities\":[]; a closed run must serve an empty list, not null.\nbody: %s", rec.Body.String())
 	}
 }

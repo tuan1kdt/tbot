@@ -36,9 +36,40 @@ func (h *Harness) Name() string { return "claude-code" }
 
 // Run invokes:
 //
-//	claude -p <prompt> --output-format json --dangerously-skip-permissions
+//	claude -p <prompt> --output-format stream-json --verbose --dangerously-skip-permissions
 //
 // in req.Workdir and returns the captured stdout verbatim.
+//
+// Streaming is UNCONDITIONAL — it is not gated on req.Stream being set.
+// One argv means one output shape, so the raw artifact file,
+// internal/extract and every test see the same bytes whether or not a UI
+// happens to be watching. A conditional argv would make the "nobody is
+// looking" path the untested one.
+//
+// --verbose is mandatory, not cosmetic: the CLI rejects the combination of
+// -p (print/non-interactive) and --output-format stream-json without it.
+//
+// VERIFIED LIVE (2026-08-11): with these flags stdout is NDJSON — one
+// self-contained JSON object per line — in the order
+//
+//	{"type":"system","subtype":"hook_started",...}
+//	{"type":"system","subtype":"hook_response",...}
+//	{"type":"system","subtype":"init","cwd":...,"tools":[...]}
+//	{"type":"assistant","message":{"content":[...]}}
+//	{"type":"rate_limit_event",...}
+//	{"type":"system","subtype":"post_turn_summary",...}
+//	{"type":"result","subtype":"success","result":"...","session_id":"...","total_cost_usd":0.179399,...}
+//
+// The FINAL line (type=="result") has exactly the same shape as the single
+// object the old --output-format json printed: a string "result", a
+// "session_id", a "total_cost_usd".
+//
+// This is why internal/extract must select the LAST type=="result" line
+// rather than the first JSON object it can find: the FIRST line
+// (system/hook_started) has no "status", no string "result" and no
+// "total_cost_usd", so a first-object scan would hard-error on envelope
+// extraction and — worse, because it fails silently — report cost as
+// unknown, disabling cost accounting and budgets.cost_max_usd.
 //
 // When req.SessionID is non-empty it appends `--resume <session-id>`,
 // continuing that existing CLI session instead of starting a new one.
@@ -60,7 +91,8 @@ func (h *Harness) Name() string { return "claude-code" }
 func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, error) {
 	args := []string{
 		"-p", req.Prompt,
-		"--output-format", "json",
+		"--output-format", "stream-json",
+		"--verbose",
 		"--dangerously-skip-permissions",
 	}
 	if req.SessionID != "" {
@@ -72,6 +104,7 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 		Dir:     req.Workdir,
 		Env:     req.Env,
 		Timeout: req.Timeout,
+		Stream:  req.Stream,
 	}
 	return harness.RunProcess(ctx, spec)
 }

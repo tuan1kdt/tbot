@@ -66,6 +66,19 @@ func (h *Harness) Name() string { return "cursor" }
 // the prompt as -p's value here would silently send cursor-agent an empty
 // prompt.
 //
+// cursor stays on --output-format json ON PURPOSE, even though the
+// claude-code adapter was moved to stream-json. cursor-agent advertises
+// both --output-format stream-json and --stream-partial-output, but that
+// stream's shape has NOT been probed, while the flat json wrapper here IS
+// verified live (2026-08-10 dogfood, see the package doc). Trading a
+// verified output shape for an unprobed one to gain a nicer UI is a bad
+// deal; whoever probes it can flip the one word below.
+//
+// req.Stream is plumbed through regardless, so the flip really is a
+// one-word argv change. Until then cursor's stream sink receives the
+// single JSON blob the CLI prints at exit — one late line, which the UI
+// tail panel renders as such rather than showing nothing at all.
+//
 // --trust and --force are deliberate, together running the CLI fully
 // autonomous with no interactive approval: --trust "trust[s] the current
 // workspace without prompting" and --force "force[s] allow commands unless
@@ -94,6 +107,7 @@ func (h *Harness) Run(ctx context.Context, req harness.RunRequest) (string, erro
 		Dir:     req.Workdir,
 		Env:     req.Env,
 		Timeout: req.Timeout,
+		Stream:  req.Stream,
 	}
 	return harness.RunProcess(ctx, spec)
 }
