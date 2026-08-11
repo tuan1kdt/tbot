@@ -32,6 +32,14 @@ export function resetTail(tail: TailState): void {
   tail.started = false;
 }
 
+export function syncTailAttempt(tail: TailState, attempt: number): void {
+  if (attempt <= 0) return;
+  if (tail.attempt > 0 && attempt !== tail.attempt) {
+    resetTail(tail);
+  }
+  tail.attempt = attempt;
+}
+
 export function byteLen(text: string): number {
   return new TextEncoder().encode(text).length;
 }

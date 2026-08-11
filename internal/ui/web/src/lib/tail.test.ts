@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyTail, byteLen, createTailState } from "./tail";
+import { applyTail, byteLen, createTailState, syncTailAttempt } from "./tail";
 
 describe("tail state machine", () => {
   it("handles 206 with content-range and suffix first fetch", () => {
@@ -52,5 +52,24 @@ describe("tail state machine", () => {
       byteLen('{"type":"assistant","message":{"content":[{"type":"text","text":"😀"}]}}\n'),
     );
     expect(tail.rows).toEqual([{ tag: "assistant", text: "😀" }]);
+  });
+
+  it("resets tail when activity attempt changes", () => {
+    const tail = createTailState();
+    tail.offset = 123;
+    tail.rows = [{ tag: "assistant", text: "previous attempt output" }];
+    tail.pending = "partial";
+    tail.started = true;
+    tail.done = true;
+    tail.attempt = 1;
+
+    syncTailAttempt(tail, 2);
+
+    expect(tail.attempt).toBe(2);
+    expect(tail.offset).toBe(0);
+    expect(tail.rows).toEqual([]);
+    expect(tail.pending).toBe("");
+    expect(tail.started).toBe(false);
+    expect(tail.done).toBe(false);
   });
 });

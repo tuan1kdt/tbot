@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityStatus, ArtifactFile, BranchResult, Graph, GraphEdge, GraphNode, RunDetail, RunSummary } from "./api/types";
-import { applyTail, createTailState, resetTail, type TailState } from "./lib/tail";
+import { applyTail, createTailState, syncTailAttempt, type TailState } from "./lib/tail";
 import { formatCost, statusToken } from "./lib/status";
 
 const POLL_MS = 2000;
@@ -362,8 +362,7 @@ function App() {
     const tail = tailsRef.current[selectedStream.name] ?? createTailState();
     tailsRef.current[selectedStream.name] = tail;
     const attempt = detail.activities.find((item) => item.agent === selectedStream.agent)?.attempt ?? 0;
-    if (attempt && tail.attempt && attempt !== tail.attempt) resetTail(tail);
-    if (attempt) tail.attempt = attempt;
+    syncTailAttempt(tail, attempt);
     const fetchTail = async (): Promise<void> => {
       if (tail.done && detail.status !== "running") return;
       const range = tail.started ? `bytes=${tail.offset}-` : `bytes=-${TAIL_WINDOW}`;
