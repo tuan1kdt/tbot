@@ -816,9 +816,13 @@ panel does not mean the status line has been watched against a real worker.
 
 `internal/ui` is a minimal observation-and-answer surface served from an
 HTTP listener inside the worker process (`cmd/worker` starts it in a
-goroutine on `$TBOT_UI_ADDR`, default `127.0.0.1:8484`). One embedded HTML
-page (`//go:embed`, no external assets, no new dependencies) polls a small
-JSON API every 2 s:
+goroutine on `$TBOT_UI_ADDR`, default `127.0.0.1:8484`). The frontend source
+is a React 19 + TypeScript + Vite project under `internal/ui/web/`; its
+built output `internal/ui/web/dist/` is committed and embedded with
+`//go:embed all:web/dist`, so `go build ./...` and `go test ./...` work on a
+fresh checkout with no Node toolchain. Runtime still loads no external CDN
+assets. The SPA keeps hash routing (`#/run/<id>`), and polls a small JSON API
+every 2 s:
 
 - `GET /api/runs` — Temporal visibility listing, filtered to the `Run`
   workflow type in Go and sorted by start time.
@@ -905,10 +909,10 @@ Because `state`/`result` are marshaled verbatim, the cost fields added by
 "Cost accounting" reach the browser with no new server code. The detail page
 reads them off the Go-cased keys, rendering `unknown` — never `0`, never
 `undefined` — whenever `CostKnown` is false or the run predates the fields.
-The `internal/ui` tests cover the JSON that reaches the page and nothing
-beyond it: this repo has no JavaScript test runtime, so the cost line's
-rendering is untested, and it has not been watched in a browser during a real
-priced run either.
+The `internal/ui` Go tests cover the JSON that reaches the page. The web app
+also has Vitest unit coverage for the digest and tail state-machine modules,
+but not end-to-end browser assertions for panel rendering; cost text has not
+been watched in a browser during a real priced run either.
 
 Verified live (2026-08-10, mock harness): run list, run detail for running
 and completed runs, the `NEED_INFO` answer form resuming a paused run
@@ -919,9 +923,8 @@ degraded mode with the worker down (unit-tested only, and inherently hard
 to see — the UI dies with the worker that hosts it); and everything added by
 "Live agent output" — the tail panel and the heartbeat status line are
 covered by Go tests over the JSON and the `Range` responses served to the
-browser, but this repo has no JavaScript test runtime, so what the page draws
-from them has only ever been read, and no browser has been pointed at a
-running worker to watch it.
+browser plus Vitest unit tests for the digest/tail logic, but no browser
+integration test has been run against a real worker.
 
 ## Known constraints
 
@@ -1081,10 +1084,9 @@ running worker to watch it.
   there is no `make worker-mock` end-to-end demo of the cost budget either;
   adding an optional cost to the mock script's `Step` is the follow-up that
   would make live-ish verification possible. The run-detail page's cost line
-  is weaker still: the Go tests cover only the JSON served to the browser, and
-  the page's JavaScript has no test runtime in this repo, so its rendering of
-  that JSON is **untested** and has only been read, never executed against a
-  priced run.
+  is weaker still: Go tests cover the JSON served to the browser, and Vitest
+  now covers digest/tail modules only, so cost rendering itself has no
+  browser-level assertion and has not been executed against a priced run.
 - **Accounted cost understates real spend.** Only the successful attempt's
   stdout becomes the recorded `RunAgentOutput`, so the spend of the up-to-two
   failed attempts of a Temporal activity retry never reaches the accumulator.

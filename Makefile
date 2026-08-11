@@ -4,7 +4,7 @@ NAME ?=
 MOCK_SCRIPT ?= examples/critic-loop.mock.json
 UI_ADDR ?=
 
-.PHONY: dev-server worker worker-mock run-example run-ui-rework signal test clean-worktrees
+.PHONY: dev-server worker worker-mock run-example run-ui-rework signal test clean-worktrees ui
 
 dev-server:
 	mkdir -p .temporal
@@ -31,6 +31,9 @@ signal:
 
 test:
 	go test ./...
+
+ui:
+	cd internal/ui/web && npm ci && npm run build
 
 clean-worktrees:
 	git worktree prune

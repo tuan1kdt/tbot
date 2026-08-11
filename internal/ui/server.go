@@ -447,6 +447,11 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	indexHTML, err := fs.ReadFile(webFS, "index.html")
+	if err != nil {
+		http.Error(w, "read embedded index: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(indexHTML)
 }

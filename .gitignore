@@ -1,3 +1,4 @@
 artifacts/
 .tbot/
 .temporal/
+internal/ui/web/node_modules/

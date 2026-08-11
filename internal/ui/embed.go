@@ -1,9 +1,17 @@
 package ui
 
-import _ "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// indexHTML is the entire frontend: one page, inline CSS/JS, no external
-// assets. Compiled in, never read from disk at runtime.
-//
-//go:embed index.html
-var indexHTML []byte
+//go:embed all:web/dist
+var webDist embed.FS
+
+var webFS fs.FS = func() fs.FS {
+	sub, err := fs.Sub(webDist, "web/dist")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}()
