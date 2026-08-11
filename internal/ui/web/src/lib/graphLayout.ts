@@ -37,6 +37,11 @@ export const G = {
   CHIP_CHAR_W: 5.6, // 9.5px IBM Plex Mono advance, rounded down
   CHIP_PAD_X: 7,
   CHIP_STEP: 16,
+  // Baseline gap between a group label and the status chip stacked above it.
+  // ChipLabel centres its box on chip.y, so the box reaches chip.y + CHIP_H/2;
+  // the label's glyphs start ~9.5px above its own baseline. Anything under
+  // CHIP_H/2 + 9.5 = 18.5 draws the label inside the chip box.
+  GROUP_CHIP_DY: 21,
 } as const;
 
 // muted/faint are the two non-status strokes: edges that have no status of
@@ -87,7 +92,7 @@ export type GroupLabel = {
   members: GraphEdge[];
   text: string;
   chip?: Chip; // line 1 (the forking status); fan groups only
-  x: number; // line 2 anchor; the chip sits 13px above it
+  x: number; // line 2 anchor; the chip sits GROUP_CHIP_DY above it
   y: number;
   anchor: Anchor;
 };
@@ -150,14 +155,18 @@ const NUDGES = [0, -1, 1, -2, 2, -3, 3];
 // CHIP_STEP increments. Input is derived from `graph` alone, so the output is
 // identical on every poll — this is what keeps two labels sharing a midpoint
 // from rendering on top of each other without introducing jitter.
-function runSweep(items: SweepItem[], placed: Box[]): void {
+// `obstacles` are boxes a chip must clear but never joins: node boxes. A chip
+// nudged onto a node is as unreadable as two chips stacked, but the node is not
+// free to move, and it must stay out of `placed` because that array is the
+// chips-only baseline decorateGraph sweeps the terminal chip against.
+function runSweep(items: SweepItem[], placed: Box[], obstacles: Box[] = []): void {
   for (const item of items) {
     let box = aabb(item.x, item.y, item.w, item.h, item.anchor);
     let dy = 0;
     for (const t of NUDGES) {
       dy = t * G.CHIP_STEP;
       box = aabb(item.x, item.y + dy, item.w, item.h, item.anchor);
-      if (!placed.some((p) => hits(p, box))) break;
+      if (!placed.some((p) => hits(p, box)) && !obstacles.some((p) => hits(p, box))) break;
     }
     placed.push(box);
     item.commit(dy);
@@ -543,7 +552,7 @@ export function buildGraphLayout(graph: Graph): GraphLayout {
       n: members.length,
       members,
       text: `fan-out ·${members.length}`,
-      chip: text ? chipAt(`${id}:chip`, text, x, y - 13, "end") : undefined,
+      chip: text ? chipAt(`${id}:chip`, text, x, y - G.GROUP_CHIP_DY, "end") : undefined,
       x: r(x),
       y: r(y),
       anchor: "end",
@@ -591,7 +600,7 @@ export function buildGraphLayout(graph: Graph): GraphLayout {
       .filter((label) => groupIndex.get(label.id) === idx)
       .forEach((label) => {
         const w = Math.max(chipWidth(label.text), label.chip ? chipWidth(label.chip.text) : 0);
-        const h = label.chip ? G.CHIP_H + 13 : G.CHIP_H;
+        const h = label.chip ? G.CHIP_H + G.GROUP_CHIP_DY : G.CHIP_H;
         items.push({
           x: label.x,
           y: label.chip ? label.y - 6.5 : label.y,
@@ -618,8 +627,10 @@ export function buildGraphLayout(graph: Graph): GraphLayout {
       },
     });
   });
+  const nodeBoxes: Box[] = [...laid.values()].map((n) => ({ x: n.x, y: n.y, w: G.NODE_W, h: G.NODE_H }));
+  if (human) nodeBoxes.push({ x: human.cx - human.d / 2, y: human.cy - human.d / 2, w: human.d, h: human.d });
   const chipBoxes: Box[] = [];
-  runSweep(items, chipBoxes);
+  runSweep(items, chipBoxes, nodeBoxes);
 
   return {
     nodes: graph.nodes.map((node) => laid.get(node.id)).filter((node): node is LaidOutNode => Boolean(node)),
@@ -815,6 +826,7 @@ export function decorateGraph(
           },
         ],
         layout.chipBoxes.slice(),
+        layout.nodes.map((n) => ({ x: n.x, y: n.y, w: G.NODE_W, h: G.NODE_H })),
       );
       chipVariant[chip.id] = "plain";
     }

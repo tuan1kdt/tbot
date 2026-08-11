@@ -205,6 +205,19 @@ describe("buildGraphLayout — chip de-collision sweep", () => {
       }
     }
   });
+
+  // A chip nudged onto a node reads no better than two chips stacked, and the
+  // sweep used to ignore nodes entirely: a wildcard NEED_INFO chip landed on
+  // top of a branch node on a real four-agent graph.
+  it("keeps chips clear of node boxes, not just of other chips", () => {
+    const fan = buildGraphLayout(fanoutGraph);
+    const nodes = fan.nodes.map((n) => ({ x: n.x, y: n.y, w: G.NODE_W, h: G.NODE_H }));
+    for (const box of fan.chipBoxes) {
+      for (const node of nodes) {
+        expect(hits(box, node), `chip at ${box.x},${box.y} overlaps node at ${node.x},${node.y}`).toBe(false);
+      }
+    }
+  });
 });
 
 describe("decorateGraph", () => {
