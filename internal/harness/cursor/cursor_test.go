@@ -401,9 +401,12 @@ func TestRun_PassesStreamThrough(t *testing.T) {
 // including thinking/delta lines the single-line stream test never sees.
 // The probe's result string is prose "OK" (not an envelope) — envelope
 // unwrap is covered by TestRun_Success / extract fixtures; this test holds
-// argv+sink+extract.CostUSD+SessionID together on real multi-line bytes.
+// argv + Run's raw stdout + sink + extract.CostUSD/SessionID/ResultLine
+// together on real multi-line bytes (same rationale as claudecode's
+// TestRun_StreamJSONShape: argv, harness and extract have to agree).
 func TestRun_StreamJSONShape(t *testing.T) {
 	const sessionID = "dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7"
+	const prompt = "reply with exactly OK"
 	path := filepath.Join("..", "..", "..", "docs", "design", "cursor-stream", "transcripts", "grok-stream.stdout")
 	wantBytes, err := os.ReadFile(path)
 	if err != nil {
@@ -411,14 +414,32 @@ func TestRun_StreamJSONShape(t *testing.T) {
 	}
 	want := string(wantBytes)
 
-	script := fmt.Sprintf("#!/bin/sh\ncat <<'STREAM_EOF'\n%sSTREAM_EOF\n", want)
+	dir := t.TempDir()
+	argvFile := filepath.Join(dir, "argv.txt")
+	script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do printf '%%s\\n' \"$a\"; done > %q\ncat <<'STREAM_EOF'\n%sSTREAM_EOF\n", argvFile, want)
 	bin := writeFakeBinary(t, script)
 
 	var sink bytes.Buffer
-	out, err := New(bin).Run(context.Background(), harness.RunRequest{Prompt: "reply with exactly OK", Stream: &sink})
+	out, err := New(bin).Run(context.Background(), harness.RunRequest{Prompt: prompt, Stream: &sink})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+
+	argvData, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("read argv file: %v", err)
+	}
+	gotArgv := strings.Split(strings.TrimRight(string(argvData), "\n"), "\n")
+	wantArgv := []string{"-p", "--output-format", "stream-json", "--trust", "--force", prompt}
+	if len(gotArgv) != len(wantArgv) {
+		t.Fatalf("argv = %q, want %q", gotArgv, wantArgv)
+	}
+	for i := range wantArgv {
+		if gotArgv[i] != wantArgv[i] {
+			t.Errorf("argv[%d] = %q, want %q", i, gotArgv[i], wantArgv[i])
+		}
+	}
+
 	if out != want {
 		t.Fatalf("Run stdout = %q, want the probe transcript verbatim", out)
 	}
