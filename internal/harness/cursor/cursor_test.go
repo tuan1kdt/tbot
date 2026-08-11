@@ -396,6 +396,48 @@ func TestRun_PassesStreamThrough(t *testing.T) {
 	}
 }
 
+// TestRun_StreamJSONShape feeds Run the committed 2026-08-11 grok probe
+// transcript (docs/design/cursor-stream/transcripts/grok-stream.stdout),
+// including thinking/delta lines the single-line stream test never sees.
+// The probe's result string is prose "OK" (not an envelope) — envelope
+// unwrap is covered by TestRun_Success / extract fixtures; this test holds
+// argv+sink+extract.CostUSD+SessionID together on real multi-line bytes.
+func TestRun_StreamJSONShape(t *testing.T) {
+	const sessionID = "dc80f4dc-fb3b-4cd2-b5cb-b0d3e19228b7"
+	path := filepath.Join("..", "..", "..", "docs", "design", "cursor-stream", "transcripts", "grok-stream.stdout")
+	wantBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read probe transcript: %v", err)
+	}
+	want := string(wantBytes)
+
+	script := fmt.Sprintf("#!/bin/sh\ncat <<'STREAM_EOF'\n%sSTREAM_EOF\n", want)
+	bin := writeFakeBinary(t, script)
+
+	var sink bytes.Buffer
+	out, err := New(bin).Run(context.Background(), harness.RunRequest{Prompt: "reply with exactly OK", Stream: &sink})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out != want {
+		t.Fatalf("Run stdout = %q, want the probe transcript verbatim", out)
+	}
+	if sink.String() != want {
+		t.Errorf("sink = %q, want the same bytes Run returned", sink.String())
+	}
+	if got, known := extract.CostUSD(out); got != 0 || known {
+		t.Errorf("extract.CostUSD = (%v, %v), want (0, false) — usage must not become a fabricated $0", got, known)
+	}
+	if got := extract.SessionID(out); got != sessionID {
+		t.Errorf("extract.SessionID = %q, want %q", got, sessionID)
+	}
+	lines := strings.Split(strings.TrimRight(want, "\n"), "\n")
+	last := lines[len(lines)-1]
+	if got := extract.ResultLine(out); got != last {
+		t.Errorf("extract.ResultLine = %q, want the terminal result line %q", got, last)
+	}
+}
+
 // TestRun_Arguments_Resume asserts a non-empty SessionID inserts exactly
 // "--resume <id>" before the positional prompt, and nothing else changes.
 func TestRun_Arguments_Resume(t *testing.T) {
@@ -430,7 +472,8 @@ func TestRun_Arguments_Resume(t *testing.T) {
 
 // TestRun_Arguments_Model asserts a non-empty Model inserts exactly
 // "--model <model>" before the positional prompt, that it composes with a
-// resume, and that an empty Model leaves the live-verified argv untouched.
+// resume, and that an empty Model leaves the probed argv minus --model
+// untouched (the 2026-08-11 stream-json probe always included --model).
 func TestRun_Arguments_Model(t *testing.T) {
 	const prompt = "implement fizzbuzz"
 	base := []string{"-p", "--output-format", "stream-json", "--trust", "--force"}

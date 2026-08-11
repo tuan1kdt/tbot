@@ -437,9 +437,12 @@ branch — a fan-out round leaves `N+1` branches behind, all of them the run's
 - Both real adapters spell it `--model <value>`, appended after their always-on
   flags and composing with `--resume` rather than replacing it (`claude -p …
   --model opus --resume <id>`, `cursor-agent -p … --model gpt-5 --resume <id>
-  <prompt>`). Empty leaves the flag off the argv entirely, so a config that
-  never mentions `model` produces the byte-for-byte argv every run used before
-  the field existed — including the one live-verified `cursor` argv.
+  <prompt>`). Empty leaves the flag off the argv entirely: the rest of each
+  adapter's argv is whatever that harness uses today. For `cursor` that is
+  `--output-format stream-json` (flipped 2026-08-11); the stream-json shape
+  was probed always *with* `--model` (see docs/design/cursor-stream/PROBE.md),
+  so the no-model stream-json argv variant is unprobed — only the omission of
+  the flag itself is unit-tested.
 - The value is passed through verbatim and deliberately unvalidated against
   any model list. Model names belong to the CLIs (`claude --help`,
   `cursor-agent models`) and change on their release cadence, not tbot's; an

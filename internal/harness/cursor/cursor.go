@@ -78,7 +78,8 @@ func (h *Harness) Name() string { return "cursor" }
 // claude-code, cursor-agent does not need `--verbose` with -p +
 // stream-json. `--stream-partial-output` was probed and deliberately
 // omitted: stream-json alone already delivers incremental events; partial
-// only duplicates assistant lines and adds thinking deltas (M3 in PROBE.md).
+// only duplicates assistant lines and adds MORE thinking deltas (M3 in
+// PROBE.md — deltas already appear without it, see grok-stream.stdout).
 //
 // req.Stream receives those NDJSON lines as they arrive; a nil Stream
 // changes nothing. Run still returns the full stdout string verbatim.

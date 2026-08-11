@@ -17,12 +17,14 @@ or API key needed) and both real harnesses — **`claude-code`**, whose output
 shape was confirmed against live `claude` invocations (the single-object
 `--output-format json` shape, and on 2026-08-11 the NDJSON
 `--output-format stream-json --verbose` shape it is invoked with today), and
-**`cursor`**, whose output shape was confirmed live on 2026-08-10 by a
-dogfood run in which `cursor-agent` implemented a tbot feature end-to-end
-with zero validation retries (see the architecture doc's "Known gaps" for
-the observed wrapper shape); per-agent git worktrees with branch-chaining
-and cleanup; `PublishArtifact`, which copies an agent's `diff`/`report`
-artifacts out of its worktree before cleanup so they survive the run;
+**`cursor`**, invoked today with `--output-format stream-json` whose NDJSON
+shape was confirmed live on 2026-08-11 (`cursor-agent` 2026.08.04-aaa8809;
+see `docs/design/cursor-stream/PROBE.md`); the older flat `--output-format
+json` wrapper remains historically verified by the 2026-08-10 dogfood run
+(zero validation retries — see "Known gaps" for that wrapper's key set);
+per-agent git worktrees with branch-chaining and cleanup;
+`PublishArtifact`, which copies an agent's `diff`/`report` artifacts out of
+its worktree before cleanup so they survive the run;
 worker/starter/signal CLIs; a minimal web UI embedded in the worker
 (run list, run detail with live `GetState`, artifacts, a live output panel
 that tails the running agent's stdout, and an answer form for paused runs —

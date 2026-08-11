@@ -225,13 +225,18 @@ type streamEvent struct {
 //
 // Shapes handled here:
 //   - claude-code `--output-format stream-json --verbose` (probed 2026-08-11):
-//     system/<subtype>, assistant (content blocks), result/<subtype>
+//     system/<subtype>, assistant (content blocks including tool_use),
+//     result/<subtype>
 //   - cursor `--output-format stream-json` (probed 2026-08-11,
-//     docs/design/cursor-stream/PROBE.md): the same system/assistant/result
-//     vocabulary, plus thinking/completed. thinking/delta is deliberately
-//     ignored (returns "") so a burst of deltas does not thrash the ~48s
-//     heartbeat status line; --stream-partial-output is not on the argv for
-//     the same reason.
+//     docs/design/cursor-stream/PROBE.md): on the trivial-prompt text-only
+//     turns that were probed — system/init, assistant text content,
+//     result/success, plus thinking/completed. thinking/delta is
+//     deliberately ignored (returns "") so a burst of deltas does not thrash
+//     the ~48s heartbeat status line (deltas arrive on the shipped argv
+//     without --stream-partial-output; see transcripts/grok-stream.stdout).
+//     Cursor's tool-call event/block names and input keys are UNPROBED —
+//     the probe prompt was "reply with exactly OK", so parity with
+//     claude-code's tool_use vocabulary is not claimed here.
 //
 // Events like rate_limit_event and user fall through to "".
 func digestEvent(ev streamEvent) string {
