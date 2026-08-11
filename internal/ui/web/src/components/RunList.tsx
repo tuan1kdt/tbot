@@ -37,8 +37,12 @@ export function RunList({ runs }: RunListProps) {
                   <a href={`#/run/${encodeURIComponent(run.workflowId)}`}>{run.workflowId}</a>
                 </td>
                 <td className="mono-wrap">{run.runId}</td>
-                <td>{fmtTime(run.startTime)}</td>
-                <td>{fmtTime(run.closeTime)}</td>
+                {/* Timestamps are numeric cells: tabular-nums keeps the
+                    columns from jittering row to row (P9). The class is the
+                    shared primitive in tokens.css, applied at the call site
+                    that knows the cell is numeric — never blanket on td. */}
+                <td className="tnum">{fmtTime(run.startTime)}</td>
+                <td className="tnum">{fmtTime(run.closeTime)}</td>
               </tr>
             ))}
           </tbody>

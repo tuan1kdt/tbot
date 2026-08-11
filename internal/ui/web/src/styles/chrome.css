@@ -3,6 +3,9 @@
  * Imported by components/TopBar.tsx, components/RunHeader.tsx,
  * components/RunList.tsx and App.tsx (the strips + the detail grid are the
  * composition root's own markup).
+ *
+ * Same token convention as panels.css: token where the mockup value IS a
+ * token value, annotated literal where it falls between steps.
  */
 
 .page {
@@ -10,7 +13,7 @@
 }
 
 .top {
-  padding: 10px 24px;
+  padding: 10px var(--space-6); /* 10px is off the --space-* scale */
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -20,13 +23,13 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 10px; /* mockup literal, off the --space-* scale */
 }
 
 .brand-mark {
   font-weight: 700;
   letter-spacing: 0.1em;
-  font-size: 13px;
+  font-size: 13px; /* mockup literal, between --text-sm and --text-base */
 }
 
 /* The fixed "/ runs" / "/ run detail" segment next to the brand mark - a
@@ -34,7 +37,7 @@
  * or run ID. */
 .crumb {
   color: var(--ink-faint);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 /* The always-present "POLLING · <N>S" readout on the right of the top bar.
@@ -45,7 +48,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.08em;
   color: var(--ink-faint);
 }
@@ -67,7 +70,7 @@
 }
 
 .screen {
-  padding: 14px 16px 24px;
+  padding: 14px var(--space-4) var(--space-6); /* 14px: between --space-3/4 */
 }
 
 /* The run-detail identity row reads as a full-width bar with its own
@@ -85,13 +88,15 @@
   align-items: baseline;
   gap: 22px;
   flex-wrap: wrap;
-  margin: -14px -16px 14px;
-  padding: 18px 24px;
+  /* Mirrors .screen's padding exactly; the negative values must track it, so
+   * they are literals here on purpose rather than an unrelated token lookup. */
+  margin: -14px calc(-1 * var(--space-4)) 14px;
+  padding: 18px var(--space-6);
   border-bottom: 1px solid var(--border);
 }
 
 .run-head h1 {
-  font-size: 22px;
+  font-size: 22px; /* mockup literal, between --text-lg and --text-xl */
   letter-spacing: -0.01em;
 }
 
@@ -99,9 +104,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border-radius: var(--radius-md, 3px);
+  border-radius: var(--radius-md);
   padding: 3px 9px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.06em;
 }
 
@@ -128,13 +133,13 @@
 .back {
   display: inline-block;
   margin-bottom: 10px;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .empty {
   color: var(--ink-faint);
   border: 1px dashed var(--border);
-  padding: 32px;
+  padding: var(--space-8);
   text-align: center;
 }
 
@@ -143,11 +148,11 @@
   border-top: 1px solid var(--border);
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  padding: 7px 8px;
-  margin-bottom: 8px;
+  padding: 7px var(--space-2); /* 7px is off the --space-* scale */
+  margin-bottom: var(--space-2);
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .error-strip button {
@@ -159,7 +164,7 @@
 
 .detail-grid {
   display: grid;
-  gap: 16px;
+  gap: var(--space-4);
   grid-template-columns: minmax(0, 1fr) 380px;
 }
 

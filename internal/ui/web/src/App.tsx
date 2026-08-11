@@ -206,6 +206,7 @@ function App() {
               <LiveOutput
                 workflowId={detail.workflowId}
                 status={detail.status}
+                phase={detail.state?.Phase ?? ""}
                 streams={streamCandidates}
                 selected={selectedStream}
                 onSelect={(agent) => setTailPick(agent)}

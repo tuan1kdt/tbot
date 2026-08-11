@@ -36,7 +36,12 @@ function fakeResponse({ status = 200, json, text, headers = {} }: FakeResponseIn
 // and any `/artifacts/` Range request answers the tail protocol's own
 // steady state (416, no new bytes) so LiveOutput's poll effect has something
 // well-formed to chew on without needing a real stream body.
-function installFetchStub(byWorkflowId: Record<string, RawRunDetail>) {
+//
+// `artifactBodies` (keyed by artifact file name) opts a single stream out of
+// that 416 steady state and serves a real NDJSON body as a plain 200 instead —
+// which applyTail handles as "whole file, offset = its byte length" — for the
+// tests that need actual tail ROWS rather than an empty box.
+function installFetchStub(byWorkflowId: Record<string, RawRunDetail>, artifactBodies: Record<string, string> = {}) {
   const fetchMock = vi.fn(async (input: unknown) => {
     const url = String(input);
     if (url === "/api/runs") return fakeResponse({ json: { runs: [] } });
@@ -48,6 +53,9 @@ function installFetchStub(byWorkflowId: Record<string, RawRunDetail>) {
       return fakeResponse({ json: payload });
     }
     if (url.includes("/artifacts/")) {
+      const name = decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
+      const body = artifactBodies[name];
+      if (body !== undefined) return fakeResponse({ status: 200, text: body });
       return fakeResponse({ status: 416, headers: { "Content-Range": "bytes */0" } });
     }
     return fakeResponse({ status: 404, text: "not found" });
@@ -56,7 +64,11 @@ function installFetchStub(byWorkflowId: Record<string, RawRunDetail>) {
   return fetchMock;
 }
 
-async function mountRun(payload: RawRunDetail, extra: Record<string, RawRunDetail> = {}) {
+async function mountRun(
+  payload: RawRunDetail,
+  extra: Record<string, RawRunDetail> = {},
+  artifactBodies: Record<string, string> = {},
+) {
   window.location.hash = `#/run/${encodeURIComponent(payload.workflowId)}`;
   // jsdom (like a real browser) dispatches `hashchange` ASYNCHRONOUSLY after
   // the assignment above, not synchronously. If App mounts before that event
@@ -66,7 +78,7 @@ async function mountRun(payload: RawRunDetail, extra: Record<string, RawRunDetai
   // waited for. Flushing a macrotask here lets the stray event fire and settle
   // while nothing is listening yet, before App ever mounts.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  const fetchMock = installFetchStub({ [payload.workflowId]: payload, ...extra });
+  const fetchMock = installFetchStub({ [payload.workflowId]: payload, ...extra }, artifactBodies);
   render(<App />);
   // The header's <h1> is the one place run.workflowId renders verbatim, so
   // waiting for it is waiting for normalizeDetail(raw) to have landed in
@@ -211,6 +223,96 @@ describe("P10 — render tests against raw wire fixtures", () => {
     expect(document.querySelector("b")).toBeNull();
     expect(document.querySelector("img")).toBeNull();
   });
+
+  // The tail's `result` tag takes its colour from the ONE status->token map,
+  // keyed on the harness's own result subtype (digest.ts folds it in as the
+  // first " · " segment of the row's text). These two cases pin the values a
+  // REAL claude/cursor stream emits — CLAUDE.md documents
+  // `{"type":"result","subtype":"success",…}` as the live-verified shape — so
+  // the lookup cannot silently fall through to --idle again.
+  const streamWith = (subtype: string): string =>
+    [
+      JSON.stringify({ type: "system", subtype: "init" }),
+      JSON.stringify({ type: "result", subtype, total_cost_usd: 0.1234, duration_ms: 41200 }),
+      "",
+    ].join("\n");
+
+  const closedWithStream = (workflowId: string): RawRunDetail => ({
+    ...closedCompleted,
+    workflowId,
+    artifacts: [
+      ...closedCompleted.artifacts,
+      { name: "reviewer-1.stream.jsonl", size: 400, modTime: "2026-08-09T11:09:05Z" },
+    ],
+  });
+
+  test("the result tag renders in --success for a successful harness stream (P5)", async () => {
+    const payload = closedWithStream("run-fanout-004-result-ok");
+    await mountRun(payload, {}, { "reviewer-1.stream.jsonl": streamWith("success") });
+
+    const tag = await screen.findByText("result");
+    expect(tag.className).toContain("token-success");
+    expect(tag.className).not.toContain("token-idle");
+    expect(screen.getByText("success · $0.1234 · 41200ms")).toBeDefined();
+  });
+
+  test("the result tag renders in --failure when the harness reports an error subtype (P5)", async () => {
+    const payload = closedWithStream("run-fanout-004-result-bad");
+    await mountRun(payload, {}, { "reviewer-1.stream.jsonl": streamWith("error_max_turns") });
+
+    const tag = await screen.findByText("result");
+    expect(tag.className).toContain("token-failure");
+    expect(tag.className).not.toContain("token-idle");
+  });
+
+  test("a parked run's live output reads as waiting, not as running (P5)", async () => {
+    // waitingHuman's own artifacts carry no `.stream.jsonl`, so LiveOutput
+    // never mounts for it; this scenario adds the reviewer's stream so the
+    // tab strip and the footer actually render for the parked run.
+    const parkedWithStream: RawRunDetail = {
+      ...waitingHuman,
+      workflowId: "run-fanout-002-parked-stream",
+      artifacts: [
+        ...waitingHuman.artifacts,
+        { name: "reviewer-1.stream.jsonl", size: 900, modTime: "2026-08-11T09:41:05Z" },
+      ],
+    };
+    await mountRun(parkedWithStream);
+
+    // The tab dot's colour comes from the ONE status->token map keyed on the
+    // run's PHASE, not on Temporal's execution status (which is still
+    // "running" while parked). --waiting, per
+    // run-detail-waiting-on-human.dc.html's tab dot — never --running.
+    const tab = screen.getByRole("button", { name: "reviewer" });
+    const dot = tab.querySelector("span.dot");
+    expect(dot).toBeTruthy();
+    expect(dot!.className).toContain("token-waiting");
+    expect(dot!.className).not.toContain("token-running");
+    // The run itself is still alive, so the dot still pulses.
+    expect(dot!.className).toContain("pulse");
+
+    // Footer: the parked row replaces the blinking "streaming…" cursor.
+    expect(screen.getByText("paused · waiting for human")).toBeDefined();
+    expect(screen.queryByText("streaming…")).toBeNull();
+    expect(screen.queryByText("— ended —")).toBeNull();
+  });
+
+  test("the answer draft survives a 2s poll refresh (invariant 3)", async () => {
+    await mountRun(waitingHuman);
+
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const typed = "Rebase onto main — the go.mod change is ours.";
+    fireEvent.change(textarea, { target: { value: typed } });
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(typed);
+
+    // App keys drafts by run id and the poll only replaces `detail`, so a
+    // tick must not wipe what the operator is mid-way through typing.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+    });
+
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(typed);
+  }, 8000);
 
   test("the selected output tab survives a 2s poll refresh (invariant 3)", async () => {
     // runningFanout's own artifacts only cover one agent's stream file; this

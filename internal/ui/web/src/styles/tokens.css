@@ -131,7 +131,7 @@ h2 {
 }
 
 pre {
-  margin: 8px 0;
+  margin: var(--space-2) 0;
   white-space: pre-wrap;
 }
 

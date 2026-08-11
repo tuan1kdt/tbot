@@ -5,18 +5,23 @@
  * Imported by components/Rail.tsx, components/LiveState.tsx,
  * components/ResultPanel.tsx, components/ArtifactList.tsx and
  * components/AnswerForm.tsx.
+ *
+ * Spacing/radius/type read from tokens.css's :root wherever the mockup value
+ * IS a token value. Mockup values that fall between steps (11.5px, 10.5px,
+ * 9.5px, 6px, 14px, ...) stay literals with a note, the same convention
+ * tables.css uses — inventing a token for them would move pixels.
  */
 
 .right-rail {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 14px; /* mockup literal, between --space-3(12) and --space-4(16) */
 }
 
 .panel {
   border: 1px solid var(--border);
   background: var(--surface);
-  padding: 12px;
+  padding: var(--space-3);
 }
 
 /* auto/1fr label-value grid: label muted, value bright — used by both
@@ -25,8 +30,8 @@
 .kv {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 6px 12px;
-  font-size: 12px;
+  gap: 6px var(--space-3);
+  font-size: 12px; /* mockup literal — between --text-xs(11) and --text-sm(12.5) */
   margin: 0;
 }
 
@@ -41,7 +46,7 @@
 /* The large tabular-nums cost figure, shared by the live-state and result
  * kv grids so a closed run's cost reads the same size as a running one's. */
 .cost-figure {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -59,22 +64,22 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  margin-bottom: 12px;
+  margin-bottom: var(--space-3);
   border: 1px solid var(--waiting);
   background: color-mix(in oklch, var(--waiting) 12%, var(--ground));
-  padding: 12px;
+  padding: var(--space-3);
 }
 
 .answer textarea {
   width: 100%;
   min-height: 80px;
   resize: vertical;
-  margin: 8px 0;
+  margin: var(--space-2) 0;
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   color: var(--ink);
   font: inherit;
-  padding: 8px;
+  padding: var(--space-2);
   overflow-wrap: anywhere;
 }
 
@@ -83,7 +88,7 @@
   background: transparent;
   color: var(--waiting);
   font: inherit;
-  padding: 6px 10px;
+  padding: 6px 10px; /* mockup literals, off the --space-* scale */
 }
 
 .answer button:disabled {
@@ -93,14 +98,14 @@
 .activity-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 14px;
+  gap: var(--space-2);
+  margin-top: 14px; /* mockup literal, between --space-3 and --space-4 */
 }
 
 .activity {
   border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  padding: var(--space-2) 10px;
 }
 
 .activity.stale {
@@ -111,7 +116,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 11.5px;
+  font-size: 11.5px; /* mockup literal, between --text-xs and --text-sm */
 }
 
 .activity-top strong {
@@ -119,29 +124,29 @@
 }
 
 .activity-meta {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
   margin-top: 3px;
 }
 
 .attempt-badge {
   border: 1px solid var(--border-strong);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   padding: 0 5px;
-  font-size: 9.5px;
+  font-size: 9.5px; /* mockup literal, below the --text-* scale */
 }
 
 .retry-badge {
   border: 1px solid var(--warning);
   color: var(--warning);
   background: color-mix(in oklch, var(--warning) 14%, transparent);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   padding: 0 5px;
-  font-size: 9.5px;
+  font-size: 9.5px; /* mockup literal, below the --text-* scale */
 }
 
 .state-footnote {
-  font-size: 10.5px;
+  font-size: 10.5px; /* mockup literal, between --text-2xs and --text-xs */
   color: var(--ink-faint);
   line-height: 1.5;
   margin-top: 10px;
@@ -151,11 +156,11 @@
  * Outcome (COMPLETED/FAILED/…) is a different vocabulary from FinalStatus
  * (the per-agent response status shown inside the grid). */
 .outcome-row {
-  margin-bottom: 10px;
+  margin-bottom: 10px; /* mockup literal, off the --space-* scale */
 }
 
 .result-message {
-  font-size: 12px;
+  font-size: 12px; /* mockup literal — matches .kv, see above */
   line-height: 1.6;
   color: var(--ink);
   border-top: 1px solid var(--border);
@@ -164,8 +169,8 @@
 }
 
 .result-artifacts {
-  margin-top: 12px;
-  font-size: 11px;
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
 }
 
 /* Distinct from the section eyebrow (.subhead, .08em): this sub-eyebrow
@@ -173,7 +178,7 @@
  * reads smaller/tighter than a top-level section heading. */
 .eyebrow-sub {
   margin: 0 0 6px;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink-faint);
@@ -186,21 +191,21 @@
 .artifact-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 11px;
+  gap: 5px; /* mockup literal, between --space-1 and 6px */
+  font-size: var(--text-xs);
 }
 
 .artifact-row {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--ink);
   text-decoration: none;
 }
 
 .artifact-row:not(:last-child) {
   border-bottom: 1px dashed var(--border);
-  padding-bottom: 4px;
+  padding-bottom: var(--space-1);
 }
 
 .artifact-meta {

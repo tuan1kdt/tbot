@@ -137,7 +137,9 @@ const aabb = (x: number, y: number, w: number, h: number, anchor: Anchor): Box =
   h,
 });
 
-const hits = (a: Box, b: Box): boolean =>
+// Exported so the collision test can assert non-overlap with the SAME
+// predicate the sweep uses, instead of re-deriving one that could drift.
+export const hits = (a: Box, b: Box): boolean =>
   a.x - 2 < b.x + b.w && b.x - 2 < a.x + a.w && a.y - 2 < b.y + b.h && b.y - 2 < a.y + a.h;
 
 type SweepItem = { x: number; y: number; w: number; h: number; anchor: Anchor; commit: (dy: number) => void };

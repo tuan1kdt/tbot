@@ -80,11 +80,13 @@
   letter-spacing: 0.04em;
 }
 
+/* width/height are GEOMETRY, not spacing: they must equal lib/graphLayout.ts's
+ * G.NODE_W / G.NODE_H, which is what the SVG's foreignObject is sized from. */
 .node-box {
   width: 120px;
   height: 52px;
   border: 1.5px solid currentColor;
-  border-radius: 3px;
+  border-radius: var(--radius-md);
   background: color-mix(in oklch, currentColor 10%, var(--surface));
   display: flex;
   flex-direction: column;
@@ -104,7 +106,7 @@
 }
 
 .node-title {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink);
 }
@@ -157,7 +159,7 @@
 
 .wild-label {
   fill: var(--ink-faint);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .end-ring {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Graph, RunResult, State } from "../api/types";
-import { buildGraphLayout, decorateGraph, G } from "./graphLayout";
+import { buildGraphLayout, decorateGraph, G, hits } from "./graphLayout";
 
 // The fixture is internal/ui/graph.go's digestion of examples/fanout.json,
 // transcribed field for field: agent nodes sorted by name with the human node
@@ -147,6 +147,63 @@ describe("buildGraphLayout", () => {
     expect(buildGraphLayout(structuredClone(fanoutGraph))).toEqual(layout);
     expect(buildGraphLayout(fanoutGraph)).toEqual(buildGraphLayout(fanoutGraph));
     expect(buildGraphLayout(fanoutGraph)).toEqual(layout);
+  });
+});
+
+// The fan-out fixture's three swept chips happen to start disjoint, so it
+// exercises the sweep's bookkeeping but never its nudge branch. This fixture
+// forces the collision the sweep exists for: two forward edges between the
+// SAME pair of single-row columns, so both chips are emitted at the identical
+// midpoint (P2's "a forward label and a return-arc label between the same pair
+// render on top of each other and are unreadable").
+const collidingGraph: Graph = {
+  nodes: [
+    { id: "planner", kind: "agent", harness: "mock", start: true },
+    { id: "coder", kind: "agent", harness: "mock", start: false },
+  ],
+  edges: [
+    { from: "planner", on: "COMPLETED", to: "coder" },
+    { from: "planner", on: "BUG_DETECTED", to: "coder" },
+  ],
+};
+
+describe("buildGraphLayout — chip de-collision sweep", () => {
+  const layout = buildGraphLayout(collidingGraph);
+  const chips = layout.edges.map((e) => e.chip!).filter(Boolean);
+
+  it("emits both chips at the same midpoint before the sweep moves them", () => {
+    expect(chips).toHaveLength(2);
+    // Same x proves they really do share a midpoint: the collision is real,
+    // not a fixture that merely happens to be near.
+    expect(chips[0].x).toBe(chips[1].x);
+  });
+
+  it("actually nudges — the second chip moves by a whole number of CHIP_STEPs", () => {
+    const dy = chips[1].y - chips[0].y;
+    expect(dy).not.toBe(0);
+    expect(Math.abs(dy) % G.CHIP_STEP).toBe(0);
+    // The first item in the sweep always commits dy=0 (nothing is placed yet),
+    // so the movement is the SECOND chip's, i.e. the nudge branch ran.
+    expect(chips[0].y).toBe(72);
+    expect(chips[1].y).toBe(72 - 2 * G.CHIP_STEP);
+  });
+
+  it("leaves no two placed boxes overlapping, by the sweep's own predicate", () => {
+    expect(layout.chipBoxes).toHaveLength(2);
+    for (let i = 0; i < layout.chipBoxes.length; i++) {
+      for (let j = i + 1; j < layout.chipBoxes.length; j++) {
+        expect(hits(layout.chipBoxes[i], layout.chipBoxes[j]), `box ${i} overlaps box ${j}`).toBe(false);
+      }
+    }
+  });
+
+  it("holds for the fan-out fixture's chips too", () => {
+    const fan = buildGraphLayout(fanoutGraph);
+    for (let i = 0; i < fan.chipBoxes.length; i++) {
+      for (let j = i + 1; j < fan.chipBoxes.length; j++) {
+        expect(hits(fan.chipBoxes[i], fan.chipBoxes[j]), `box ${i} overlaps box ${j}`).toBe(false);
+      }
+    }
   });
 });
 

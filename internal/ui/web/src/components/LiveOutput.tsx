@@ -20,12 +20,19 @@ import "../styles/liveoutput.css";
 export type LiveOutputProps = {
   workflowId: string;
   status: string;
+  // The run's own workflow phase (State.Phase), "" when there is no live state
+  // (closed run, or a failed GetState). `status` alone is Temporal's execution
+  // status and stays "running" while the run is parked on a human, so the
+  // panel cannot tell "in flight" from "paused" without this.
+  phase: string;
   streams: StreamFile[];
   selected: StreamFile;
   onSelect: (agent: string) => void;
   tail: TailState | null;
   boxRef: RefObject<HTMLDivElement | null>;
 };
+
+const WAITING_PHASES = new Set(["waiting_human", "waiting_signal"]);
 
 // Tags digest.ts can actually emit as a fixed, non-tool-name label (its
 // switch's own case labels plus the "raw" parse-failure fallback). Anything
@@ -61,15 +68,23 @@ function textClassName(tag: string): string {
   return MUTED_TAGS.has(tag) ? "tail-text tail-text-muted" : "tail-text";
 }
 
-export function LiveOutput({ workflowId, status, streams, selected, onSelect, tail, boxRef }: LiveOutputProps) {
+export function LiveOutput({ workflowId, status, phase, streams, selected, onSelect, tail, boxRef }: LiveOutputProps) {
   // A tab only ever appears here for an agent lib/streams.ts's streamFiles()
   // picked as ActiveAgents/CurrentAgent (or, with none active, the single
   // most-recently-modified stream) — so while the run is live, every tab in
   // the strip IS the run's own current activity; there is no "other,
   // no-longer-active" tab to render with a different, non-pulsing dot. That
-  // is why the dot below has exactly one live appearance (running color,
-  // pulsing) and one dead appearance (not rendered at all), not three.
+  // is why the dot below is either present (pulsing) or absent, never a third
+  // "live but idle" appearance.
+  //
+  // Its COLOUR, though, comes from the one status->token map like every other
+  // status colour in the app — `phase || status` so a run parked on a human
+  // (phase waiting_human, Temporal status still "running") tints --waiting per
+  // run-detail-waiting-on-human.dc.html, and an unknown string still falls
+  // back to --idle. Never hardcode a token here.
   const isLive = status === "running";
+  const paused = WAITING_PHASES.has(phase);
+  const dotClass = `dot ${statusClass(phase || status)} pulse`;
   const hasResult = tail?.rows.some((row) => row.tag === "result") ?? false;
 
   return (
@@ -83,7 +98,7 @@ export function LiveOutput({ workflowId, status, streams, selected, onSelect, ta
       <div className="tabs">
         {streams.map((stream) => (
           <button key={stream.name} className={stream.name === selected.name ? "tab active" : "tab"} onClick={() => onSelect(stream.agent)}>
-            {isLive ? <span className="dot token-running pulse" /> : null}
+            {isLive ? <span className={dotClass} /> : null}
             {stream.agent}
           </button>
         ))}
@@ -99,15 +114,24 @@ export function LiveOutput({ workflowId, status, streams, selected, onSelect, ta
             </div>
           ))
         )}
-        {isLive ? (
-          hasResult ? null : (
-            <div className="tail-cursor">
-              <span className="tail-cursor-dot" />
-              <span className="tail-cursor-text">streaming…</span>
-            </div>
-          )
-        ) : (
+        {!isLive ? (
           <div className="tail-ended">— ended —</div>
+        ) : paused ? (
+          // Parked, not streaming: the mockup's footer is a STATIC --waiting
+          // dot plus "paused · waiting for human" — nothing animates here,
+          // because nothing is in flight (the tab dot above still pulses,
+          // since the run itself is still alive).
+          <div className={`tail-paused ${statusClass(phase)}`}>
+            <span className="dot" />
+            <span className="tail-paused-text">
+              paused · waiting for {phase === "waiting_signal" ? "signal" : "human"}
+            </span>
+          </div>
+        ) : hasResult ? null : (
+          <div className="tail-cursor">
+            <span className="tail-cursor-dot" />
+            <span className="tail-cursor-text">streaming…</span>
+          </div>
         )}
       </div>
     </section>

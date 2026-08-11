@@ -41,7 +41,14 @@ was not made.
   boxes overlap. Loop chips read `<STATUS> · ×N · M left` from
   `state.Loops`/`state.BudgetRemaining` and tint `--warning` at
   `BudgetRemaining === 0` (`decorateGraph`). Covered by
-  `src/lib/graphLayout.test.ts`.
+  `src/lib/graphLayout.test.ts`, whose "chip de-collision sweep" suite runs a
+  fixture built to FORCE a collision (two forward edges between the same pair
+  of single-row columns, so both chips are emitted at the identical midpoint)
+  and asserts the nudge actually fires (a whole number of `CHIP_STEP`s) and
+  that no two boxes in `layout.chipBoxes` overlap under the module's own
+  exported `hits()` predicate. The fan-out fixture alone did not exercise the
+  nudge branch — its three chips start disjoint — so it is asserted for
+  non-overlap only.
 - **P3 · Loop traversal counts** — DONE. `components/LiveState.tsx` renders
   one `loop <from>-><to> · N traversals` row per `state.Loops` entry
   (sorted, so ordering is stable across polls), in addition to the P2 chip.
@@ -54,13 +61,19 @@ was not made.
   shaped exactly like `examples/fanout.json`'s topology (coder/linter/
   tester/reviewer, fanout+join expansion, sorted-by-name nodes).
 - **P5 · Live output polish** — DONE. `components/LiveOutput.tsx`: each tab
-  gets a pulsing status dot only while the run is `running`; a
-  `streaming…` cursor row (blinking dot) renders at the bottom while live
-  and no `result` row has arrived yet, replaced by `— ended —` once the run
-  is closed; tag chips are styled by kind (`tool_use` names on
+  gets a pulsing status dot only while the run is `running`, its colour
+  taken from the ONE status→token map keyed on `phase || status` — the run's
+  `State.Phase`, since Temporal's execution status stays `running` while a
+  run is parked, so a parked run's dot tints `--waiting` per the waiting
+  mockup rather than `--running`. The footer is three-way: `— ended —` once
+  the run is closed, a static (non-animating) `--waiting` dot reading
+  `paused · waiting for human` while the phase is `waiting_human`/
+  `waiting_signal`, and otherwise the blinking `streaming…` cursor row until
+  a `result` row arrives. Tag chips are styled by kind (`tool_use` names on
   `--surface-raised` via the generic tool-chip class, `result` tinted by
-  the ONE status→token map off the outcome segment of its own text,
-  `rate limit` in `--warning`, `raw` in `--idle`).
+  the same status→token map off the outcome segment of its own text — the
+  map carries the harness result subtypes (`success`, `error*`) for exactly
+  that lookup — `rate limit` in `--warning`, `raw` in `--idle`).
 - **P6 · Top bar and header parity** — DONE. `components/TopBar.tsx` takes
   `view: "runs" | "detail"` (breadcrumb `TBOT / runs` or `TBOT / run
   detail`) and `pollMs` (required prop, not a hardcoded literal) to render
@@ -87,11 +100,23 @@ was not made.
   message column when closed) and its data source track which one is live.
   `ArtifactList` renders name-left, `size · mtime` right, with the spec's
   dashed hairline separators.
-- **P9 · Type/table discipline** — DONE. `styles/tables.css` centralizes
-  `tabular-nums` on numeric cells, 2%-ink zebra striping, sticky headers,
-  and uppercase micro-labels at the spec's tracking; spacing/radius/border
-  values are read from `styles/tokens.css`'s `:root` custom properties
-  throughout the component styles rather than re-literaled per file.
+- **P9 · Type/table discipline** — DONE, with the scope stated exactly.
+  `styles/tables.css` centralizes 2%-ink zebra striping, sticky headers and
+  the uppercase table-header micro-label at the spec's tracking. It does
+  **not** carry `tabular-nums`: a blanket `td` rule would also catch run
+  ids, git branches and message text that merely contain digits, so
+  `tabular-nums` is applied at the call sites that know a cell is numeric —
+  `.tnum` (tokens.css; the run list's started/closed timestamps), `.num`
+  (panels.css; the per-agent history's inv./retries) and `.cost-figure`
+  (panels.css) — plus `.pill`. Spacing/radius/type in `tokens.css`,
+  `tables.css`, `panels.css`, `chrome.css`, `liveoutput.css` and
+  `graph.css` read from the `:root` custom properties **wherever the mockup
+  value is a token value**; the mockups' off-scale values (11.5px, 10.5px,
+  9.5px, 6px, 7px, 10px, 13px, 14px, 22px …) stay literals with an inline
+  note saying so, since inventing tokens for them would move pixels. Two
+  further literals are deliberate and annotated: `.node-box`'s 120×52 is
+  geometry that must equal `graphLayout.ts`'s `G.NODE_W`/`G.NODE_H`, and
+  `.run-head`'s negative margin must track `.screen`'s own padding.
 - **P10 · Render smoke tests** — DONE. `vite.config.ts` gained a `test`
   block (`environment: "jsdom"`, `globals: true`); `package.json` gained
   `jsdom`, `@testing-library/react`, `@testing-library/dom` as devDeps.
@@ -102,9 +127,24 @@ was not made.
   required states (running-with-fanout, waiting_human, closed-failed,
   closed-completed), asserting the key panels render, agent-authored text
   (including a deliberately HTML-shaped string) lands as plain text nodes
-  and never as parsed markup, and that the selected output tab survives a
-  simulated 2s poll tick. This is the test class PARITY.md called out as
-  the one that would have caught the 001bc8f blank-page crash.
+  and never as parsed markup, and that **both** the selected output tab and
+  the answer-form draft survive a simulated 2s poll tick. Two further cases
+  serve a real NDJSON body through the same stubbed `Range` fetch to pin the
+  `result` tag's colour (`--success` / `--failure`), and one mounts a parked
+  run to pin the waiting tab dot and the `paused · waiting for human`
+  footer. This is the test class PARITY.md called out as the one that would
+  have caught the 001bc8f blank-page crash.
+
+Repaired after adversarial review of that commit (round 1), all frontend-only:
+the live-output tab dot went back through the one status→token map instead of
+a hardcoded `token-running` (it read gold on a parked run, where the mockup
+reads `--waiting`); the panel gained the mockup's paused footer; the status
+map gained the harness `result` subtypes (`success`, `error*`) it was being
+queried with but never carried, so the `result` tag stopped resolving to
+`--idle` for every real stream; the P2 collision sweep and the answer-draft
+poll survival got assertions that actually exercise them; and P9's recorded
+scope was narrowed to what shipped (see P9 below) while the exact-token
+substitutions it claimed were carried out in the per-area sheets.
 
 Also fixed in this pass, discovered by the authoritative build: `App.tsx`
 had three `<TopBar conn={conn} />` call sites missing the newly-required
