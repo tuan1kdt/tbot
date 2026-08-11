@@ -82,6 +82,17 @@ func (r *runner) runFanout(edge config.Edge, from config.Envelope) (activities.P
 	//    forkBase" already claims to mean. Round-1 branch commits are lost by
 	//    that — see worktree.PrepareRequest.ResetToBase for why that is the
 	//    cheaper of the two losses.
+	//    ActiveAgents is set BEFORE the prep loop: the fan-out has begun the
+	//    moment its edge resolved, and prep is up to N sequential activities
+	//    (each with a 5m StartToClose and 3 attempts) during which a GetState
+	//    query would otherwise show the run idling on the source with no
+	//    branches in sight. A tier-0 failure clears it — and clears Branches,
+	//    which still holds the PREVIOUS round's outcomes: the failure result
+	//    names an agent of THIS round, and RunResult.Branches is copied from
+	//    State unconditionally, so leaving the stale round in place would
+	//    present it as if it belonged to the failed one. (Tiers 1-3 never
+	//    have this problem: they return after step 4 rewrites Branches.)
+	r.state.ActiveAgents = append([]string(nil), edge.Fanout...)
 	workdirs := make([]string, n)
 	branches := make([]string, n)
 	for i, name := range edge.Fanout {
@@ -89,13 +100,13 @@ func (r *runner) runFanout(edge config.Edge, from config.Envelope) (activities.P
 		if r.in.RepoPath != "" {
 			wd, branch, fail, ok := r.prepareWorktree(r.ctx, name, forkBase, true)
 			if !ok {
+				r.state.ActiveAgents = nil
+				r.state.Branches = nil
 				return activities.PromptParams{}, fail, false
 			}
 			workdirs[i], branches[i] = wd, branch
 		}
 	}
-
-	r.state.ActiveAgents = append([]string(nil), edge.Fanout...)
 
 	// 2. Fan out. Each coroutine writes ONLY its own slot and its own
 	//    r.state.Agents entry, and runs its activities on its own ctx.

@@ -352,16 +352,27 @@ the branch committed in round 1. A branch is a *fork*, not a chain link —
 nothing ever merges its commits and the join forks from the same base it did —
 so "prepare me again from this base" means "be exactly this base": branch
 prepares pass `ResetToBase`, and `Prepare`'s reuse path runs
-`git reset --hard <forkBase>` for them instead of `git merge --ff-only`. The
-chain path is untouched and keeps the never-discard-commits guarantee (a
-diverged base is still a hard error there). The cost of this is that a branch
-agent's round-1 *commits* are discarded on its round-2 visit; the alternative
-was the guaranteed hard `--ff-only` failure at tier 0 that used to kill the
-entire second round, and a branch's reportable output (published artifacts, and
-the branch name in `State.Branches`, which keeps only the most recent round
-anyway) is produced per round. Branch agents are still best written as
-read-mostly inspectors — the shipped branch prompts are — but a branch that
-does commit no longer detonates the run. `CleanupWorktrees` needed no
+`git reset --hard <forkBase>` **plus `git clean -fd`** for them instead of
+`git merge --ff-only`. The clean matters because reset alone keeps untracked
+files, and a branch agent's typical output — the shipped branch prompts are
+read-mostly inspectors that write a report file — is usually uncommitted:
+without it, a round-2 agent that failed to regenerate its report would
+silently republish round 1's content as this round's artifact. Gitignored
+files are the one deliberate carve-out (`-fd`, not `-fdx`): the repo has
+declared them disposable local state, and nuking build caches every round
+buys nothing. The same re-point applies when the worktree *directory* is gone
+but the branch survived (an activity retry after a partial removal,
+`make clean-worktrees` mid-run): reattaching is reuse of the branch, so a
+fork is never resurrected at its stale round-1 tip. The chain path is
+untouched and keeps the never-discard-commits guarantee (a diverged base is
+still a hard error there). The cost of all this is that a branch agent's
+round-1 commits *and* uncommitted files are discarded on its round-2 visit;
+the alternative was the guaranteed hard `--ff-only` failure at tier 0 that
+used to kill the entire second round, and a branch's reportable output
+(published artifacts, and the branch name in `State.Branches`, which keeps
+only the most recent round anyway) is produced per round. Branch agents are
+still best written as read-mostly inspectors — the shipped branch prompts are
+— but a branch that does commit no longer detonates the run. `CleanupWorktrees` needed no
 change at all: it already globs the whole `.tbot/worktrees/<short-run-id>/`
 directory regardless of how many branches it holds, and it still keeps every
 branch — a fan-out round leaves `N+1` branches behind, all of them the run's
@@ -500,7 +511,13 @@ buried:
   concurrently and are never cancelled, are accounted in full regardless of
   whether a sibling already failed. An `N`-wide fan-out therefore overshoots
   `cost_max_usd` by up to `N` agent turns instead of the sequential path's one
-  (`validation_retry_max + 1` invocations).
+  (`validation_retry_max + 1` invocations). One attribution quirk follows from
+  the post-barrier firing: `FinalAgent`/`FinalStatus`/`Artifacts` on the
+  `BUDGET_EXHAUSTED` result name the fan-out *source* — the last edge-resolved
+  turn — even though the spend that crossed the cap was the branches'. A
+  branch is not an edge-resolved turn and picking one of `N` would be
+  arbitrary; the branches' own statuses and artifacts are not lost, they are
+  in `RunResult.Branches`.
 
 **Exposure** is two fields and no more: `State.CostUSD` and `State.CostKnown`
 in the `GetState` query for a running run, and the same pair on `RunResult` for
@@ -591,9 +608,12 @@ flowchart LR
   turn — the coder's intervening fixes never reached the tester's worktree.
   The single exception is `PrepareRequest.ResetToBase`, set only by a fan-out's
   branch prepares: for a fork (as opposed to a chain link) reuse re-points the
-  branch at `BaseRef` with `git reset --hard`, because a fork's own commits can
-  never be fast-forwarded onto a base that advanced past them — see "Fan-out
-  and join edges".
+  branch at `BaseRef` with `git reset --hard` plus `git clean -fd`, because a
+  fork's own commits can never be fast-forwarded onto a base that advanced
+  past them — and reset alone would keep the untracked report files a branch
+  agent typically leaves behind. It applies on reattach too (worktree
+  directory gone, branch kept), so a fork never resurrects at a stale tip —
+  see "Fan-out and join edges".
 - **Cleanup keeps branches**: `CleanupWorktrees` (once per run, at every
   terminal outcome) removes worktree directories and prunes git metadata but
   never deletes branches — a run's branches *are* its `branch`-typed
@@ -834,10 +854,11 @@ to see — the UI dies with the worker that hosts it).
   in seconds still waits out its siblings' full timeout (drain, never
   cancel); `budgets.cost_max_usd` can overshoot by up to `N` agent turns (the
   branches, which are never cancelled — the join is gated after the barrier);
-  and a branch agent that commits loses those commits when the same fan-out
-  edge is traversed again, because a second round re-points each branch at the
-  advanced `forkBase` (`git reset --hard`) rather than failing the round on an
-  impossible fast-forward. v1 also forbids, at load time rather than at
+  and a branch agent that commits loses those commits — along with its
+  uncommitted, untracked files — when the same fan-out edge is traversed
+  again, because a second round re-points each branch at the advanced
+  `forkBase` (`git reset --hard` plus `git clean -fd`) rather than failing
+  the round on an impossible fast-forward. v1 also forbids, at load time rather than at
   runtime: nesting a fan-out inside a branch, a loop or signal edge on or
   inside a branch, `to: "human"` on a fan-out edge, `from: "*"` or `to ==
   from` on a fan-out edge (either would be a single-edge cycle of `N+1` paid

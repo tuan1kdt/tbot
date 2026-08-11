@@ -55,7 +55,10 @@ type State struct {
 	// outcomes, in declared order — including the siblings of a branch that
 	// failed, so a failed fan-out is not a black hole. A later fan-out
 	// replaces it wholesale rather than accumulating, which bounds this query
-	// payload. Empty until one completes.
+	// payload. Empty until one completes — and cleared again if a later
+	// fan-out fails during worktree prep, before launching any branch: the
+	// terminal result names that round's failure, and a previous round's
+	// outcomes must not masquerade as its per-branch detail.
 	Branches []activities.BranchResult
 }
 

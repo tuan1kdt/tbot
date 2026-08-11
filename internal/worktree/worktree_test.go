@@ -369,6 +369,100 @@ func TestPrepare_ResetToBaseRepointsDivergedForkBranch(t *testing.T) {
 	}
 }
 
+// TestPrepare_ResetToBaseRemovesUntrackedFiles closes the gap the test above
+// leaves open: `git reset --hard` moves the branch and the index but does NOT
+// touch untracked files. A fan-out branch agent is typically a read-mostly
+// inspector that writes a report file without committing it — exactly the file
+// that must NOT survive into the next round, or a round-2 agent that fails to
+// regenerate it silently republishes round 1's content as its artifact.
+// "Be exactly this base" therefore includes removing untracked files.
+func TestPrepare_ResetToBaseRemovesUntrackedFiles(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+
+	coder, err := worktree.Prepare(ctx, worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "coder"})
+	if err != nil {
+		t.Fatalf("Prepare coder: %v", err)
+	}
+	commitFile(t, coder.Path, "round1.txt", "coder round 1\n")
+
+	forkReq := worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "linter", BaseRef: coder.Branch, ResetToBase: true}
+	linter, err := worktree.Prepare(ctx, forkReq)
+	if err != nil {
+		t.Fatalf("Prepare linter (round 1): %v", err)
+	}
+	// Round 1's report is written but never committed — the common case for a
+	// branch agent.
+	if err := os.WriteFile(filepath.Join(linter.Path, "lint-report.txt"), []byte("linter round 1\n"), 0o644); err != nil {
+		t.Fatalf("write lint-report.txt: %v", err)
+	}
+
+	commitFile(t, coder.Path, "round2.txt", "coder round 2\n")
+
+	if _, err := worktree.Prepare(ctx, forkReq); err != nil {
+		t.Fatalf("Prepare linter (round 2) with ResetToBase: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(linter.Path, "lint-report.txt")); !os.IsNotExist(err) {
+		t.Fatalf("round-1 UNTRACKED file survived the re-point (err=%v): ResetToBase must make the worktree exactly the fork base, and reset --hard alone does not remove untracked files", err)
+	}
+	if _, err := os.Stat(filepath.Join(linter.Path, "round2.txt")); err != nil {
+		t.Fatalf("re-pointed worktree missing the new fork base's commit: %v", err)
+	}
+}
+
+// TestPrepare_ReattachHonorsResetToBase covers the reuse path where the
+// worktree DIRECTORY is gone but the branch survived (an activity retry after
+// a partial removal, `make clean-worktrees` mid-run, a worker whose
+// .tbot/worktrees was wiped). Reattaching a fork must not resurrect it at its
+// stale round-1 tip: ResetToBase applies to any reuse of an existing branch,
+// not only reuse of an existing directory, or the star invariant — every
+// branch forks from the same base as its siblings and the join — silently
+// breaks on exactly the runs that already had infrastructure trouble.
+func TestPrepare_ReattachHonorsResetToBase(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+
+	coder, err := worktree.Prepare(ctx, worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "coder"})
+	if err != nil {
+		t.Fatalf("Prepare coder: %v", err)
+	}
+	commitFile(t, coder.Path, "round1.txt", "coder round 1\n")
+
+	forkReq := worktree.PrepareRequest{RepoPath: repo, ShortRunID: "abcd1234", Agent: "linter", BaseRef: coder.Branch, ResetToBase: true}
+	linter, err := worktree.Prepare(ctx, forkReq)
+	if err != nil {
+		t.Fatalf("Prepare linter (round 1): %v", err)
+	}
+	commitFile(t, linter.Path, "lint-committed.txt", "linter round 1\n")
+
+	// The worktree directory disappears; the branch — with its round-1 commit —
+	// stays, as Cleanup and clean-worktrees deliberately keep branches.
+	runGit(t, repo, "worktree", "remove", "--force", linter.Path)
+
+	commitFile(t, coder.Path, "round2.txt", "coder round 2\n")
+
+	linter2, err := worktree.Prepare(ctx, forkReq)
+	if err != nil {
+		t.Fatalf("Prepare linter (reattach) with ResetToBase: %v", err)
+	}
+	if linter2 != linter {
+		t.Fatalf("reattach changed identity: got %+v, want same Path/Branch as %+v", linter2, linter)
+	}
+
+	got := strings.TrimSpace(runGit(t, repo, "rev-parse", linter.Branch))
+	want := strings.TrimSpace(runGit(t, repo, "rev-parse", coder.Branch))
+	if got != want {
+		t.Fatalf("%s = %s after reattach, want it re-pointed at %s = %s: a reattached fork must not resurrect its stale tip", linter.Branch, got, coder.Branch, want)
+	}
+	if _, err := os.Stat(filepath.Join(linter2.Path, "lint-committed.txt")); !os.IsNotExist(err) {
+		t.Fatalf("round-1 branch commit survived the reattach (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(linter2.Path, "round2.txt")); err != nil {
+		t.Fatalf("reattached worktree missing the new fork base's commit: %v", err)
+	}
+}
+
 // TestPrepare_ExistingUnregisteredPathErrors proves that a path which
 // exists on disk but isn't a git-registered worktree (e.g. a leftover from
 // an interrupted attempt) is reported as a clear error instead of being

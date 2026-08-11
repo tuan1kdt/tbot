@@ -30,8 +30,10 @@ type PrepareRequest struct {
 	// a dead end nothing ever merges and whose next round must fork from the
 	// same (by then advanced) base as its siblings and the join. For those,
 	// "prepare me again from this base" means "be exactly this base", so
-	// reuse re-points the branch and its worktree at BaseRef
-	// (git reset --hard) instead of fast-forwarding onto it.
+	// reuse re-points the branch and its worktree at BaseRef (git reset
+	// --hard, then git clean -fd for the untracked files reset keeps —
+	// gitignored files are the one deliberate exception) instead of
+	// fast-forwarding onto it.
 	//
 	// Chain-shaped callers — the sequential path, where each agent's branch is
 	// a link every later agent inherits — leave it false and keep the
@@ -44,7 +46,9 @@ type PrepareRequest struct {
 	// commits onto a base that moved past them, and the branch's reportable
 	// output (published artifacts, and the branch name in State.Branches,
 	// which keeps only the most recent round anyway) is produced per round.
-	// Ignored when BaseRef is empty and when the worktree is being created.
+	// Applies to every reuse of an existing BRANCH — whether its worktree
+	// directory survived or is being reattached after a removal. Ignored
+	// only when BaseRef is empty or the branch itself is being created.
 	ResetToBase bool
 }
 
@@ -88,9 +92,12 @@ func worktreePath(repoPath, shortRunID, agent string) (string, error) {
 // short-circuit.
 //
 // req.ResetToBase inverts that last rule for fork-shaped callers only (fan-out
-// branch agents): reuse re-points the branch at req.BaseRef with
-// `git reset --hard`, discarding commits the branch made in an earlier round.
-// See the field's comment for why a fork must not be fast-forwarded.
+// branch agents): reuse re-points the branch at req.BaseRef with `git reset
+// --hard` plus `git clean -fd`, discarding both the commits the branch made in
+// an earlier round and the untracked files it left behind (gitignored files
+// are kept). The same applies when an existing branch is reattached to a
+// fresh worktree directory. See the field's comment for why a fork must not
+// be fast-forwarded.
 func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 	branch := branchName(req.ShortRunID, req.Agent)
 	path, err := worktreePath(req.RepoPath, req.ShortRunID, req.Agent)
@@ -111,8 +118,8 @@ func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 		}
 		if req.BaseRef != "" {
 			if req.ResetToBase {
-				if _, err := runGit(ctx, "-C", path, "reset", "--hard", req.BaseRef); err != nil {
-					return PrepareResult{}, fmt.Errorf("worktree: re-point %s at %s: %w", branch, req.BaseRef, err)
+				if err := resetToBase(ctx, path, branch, req.BaseRef); err != nil {
+					return PrepareResult{}, err
 				}
 			} else if _, err := runGit(ctx, "-C", path, "merge", "--ff-only", req.BaseRef); err != nil {
 				return PrepareResult{}, fmt.Errorf("worktree: fast-forward %s onto %s: %w", branch, req.BaseRef, err)
@@ -136,6 +143,16 @@ func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 		if _, err := runGit(ctx, "-C", req.RepoPath, "worktree", "add", path, branch); err != nil {
 			return PrepareResult{}, err
 		}
+		// Reattaching is reuse of the BRANCH, so ResetToBase applies exactly
+		// as it does when the directory survived: a fork resurrected at its
+		// stale previous-round tip would break the star invariant (every
+		// branch forks from the same base as its siblings and the join) on
+		// precisely the runs that already had infrastructure trouble.
+		if req.BaseRef != "" && req.ResetToBase {
+			if err := resetToBase(ctx, path, branch, req.BaseRef); err != nil {
+				return PrepareResult{}, err
+			}
+		}
 		return PrepareResult{Path: path, Branch: branch}, nil
 	}
 
@@ -147,6 +164,25 @@ func Prepare(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
 		return PrepareResult{}, err
 	}
 	return PrepareResult{Path: path, Branch: branch}, nil
+}
+
+// resetToBase makes the worktree at path be exactly baseRef: `git reset
+// --hard` re-points the branch and restores tracked files, and `git clean
+// -fd` removes the untracked ones reset leaves behind — typically a branch
+// agent's uncommitted report from the previous round, which must not survive
+// to be republished as this round's artifact. Ignored files (.gitignore) are
+// deliberately kept (-fd, not -fdx): the repository has explicitly declared
+// them disposable local state — build caches and the like — that is expensive
+// to recreate every round, and an agent naming a gitignored file as an
+// artifact is already publishing something the repo says is not content.
+func resetToBase(ctx context.Context, path, branch, baseRef string) error {
+	if _, err := runGit(ctx, "-C", path, "reset", "--hard", baseRef); err != nil {
+		return fmt.Errorf("worktree: re-point %s at %s: %w", branch, baseRef, err)
+	}
+	if _, err := runGit(ctx, "-C", path, "clean", "-fd"); err != nil {
+		return fmt.Errorf("worktree: clean untracked files after re-pointing %s at %s: %w", branch, baseRef, err)
+	}
+	return nil
 }
 
 // Cleanup removes every worktree belonging to one run and prunes git's

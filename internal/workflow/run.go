@@ -600,9 +600,14 @@ func (r *runner) addCostLive(usd float64, known bool) {
 
 // costExhausted reports whether budgets.cost_max_usd has been reached, along
 // with the terminal BUDGET_EXHAUSTED result the caller returns from Run. agent
-// and envelope identify the turn the budget stopped *after* — the last one
-// actually paid for — and its artifacts are carried through so a stopped run
-// still reports what it produced.
+// and envelope identify the turn the budget stopped *after*, and its artifacts
+// are carried through so a stopped run still reports what it produced. At the
+// sequential call site that is the last turn actually paid for; at the
+// post-barrier call site it is the fan-out SOURCE — the last edge-resolved
+// turn — even though the spend that crossed the cap was the branches': a
+// branch is not an edge-resolved turn, and picking one of N would be
+// arbitrary. The branches' own statuses and artifacts are not lost, they are
+// in RunResult.Branches.
 //
 // Enforcement is inherently post-hoc: cost is only known once the CLI has been
 // paid for, so the budget stops the next turn. It is evaluated at every point

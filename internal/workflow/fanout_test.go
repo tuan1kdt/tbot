@@ -520,6 +520,117 @@ func TestRun_FanoutTier0PrepareWorktreeFailsLaunchesNoCLI(t *testing.T) {
 	}
 }
 
+// TestRun_FanoutSecondRoundTier0FailureClearsStaleBranches pins that a tier-0
+// failure on a LATER round does not leave the previous round's Branches in the
+// terminal result: RunResult.FinalAgent/Message name a round-2 failure, so
+// carrying round 1's per-branch envelopes and artifacts alongside them would
+// present stale outcomes as if they belonged to the failed round.
+func TestRun_FanoutSecondRoundTier0FailureClearsStaleBranches(t *testing.T) {
+	env := newTestEnv(t)
+	cfg := fanoutConfig()
+	cfg.Edges = append(cfg.Edges, config.Edge{From: "reviewer", On: config.StatusBugDetected, To: "coder", Loop: true})
+
+	var mu sync.Mutex
+	var runCalls []activities.RunAgentInput
+	prepSeen := map[string]int{}
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).Return(
+		func(_ context.Context, in activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+			mu.Lock()
+			prepSeen[in.Agent]++
+			n := prepSeen[in.Agent]
+			mu.Unlock()
+			// n counts attempts, not logical calls: the activity retry policy
+			// (MaximumAttempts: 3) re-invokes this mock, so every attempt of the
+			// second logical prep must fail or a retry would quietly succeed.
+			if in.Agent == "tester" && n >= 2 {
+				return activities.PrepareWorktreeOutput{}, errors.New("boom: round-2 worktree add failed")
+			}
+			return activities.PrepareWorktreeOutput{
+				Path:   fmt.Sprintf("%s/.tbot/worktrees/%s/%s", in.RepoPath, in.ShortRunID, in.Agent),
+				Branch: fmt.Sprintf("tbot/%s/%s", in.ShortRunID, in.Agent),
+			}, nil
+		})
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &[]activities.CleanupWorktreesInput{}, nil))
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).Return(recordingRunAgent(&mu, &runCalls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):    {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v1"}},
+		rawPath("linter", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "lint clean"}},
+		rawPath("tester", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "bug"}},
+		rawPath("reviewer", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusBugDetected, Message: "fix it"}},
+		rawPath("coder", 1):    {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "v2"}},
+	}))
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeFailed || result.FinalAgent != "tester" {
+		t.Fatalf("result = %+v, want Outcome=FAILED FinalAgent=tester", result)
+	}
+	if !strings.Contains(result.Message, "PrepareWorktree activity failed") {
+		t.Fatalf("Message = %q, want the PrepareWorktree failure wording", result.Message)
+	}
+	if len(result.Branches) != 0 {
+		t.Fatalf("RunResult.Branches = %+v, want empty: round 1's outcomes must not masquerade as the failed round-2's", result.Branches)
+	}
+	state := mustGetState(t, env)
+	if len(state.ActiveAgents) != 0 {
+		t.Fatalf("State.ActiveAgents = %v, want empty after a tier-0 failure ends the run", state.ActiveAgents)
+	}
+}
+
+// TestRun_FanoutStateShowsActiveAgentsDuringWorktreePrep pins that ActiveAgents
+// is visible for the WHOLE fan-out, including the sequential worktree-prep
+// phase before the fork — up to N PrepareWorktree activities, each with a 5m
+// StartToClose and 3 attempts, during which a GetState query would otherwise
+// show the run idling on the source with no branches in sight.
+func TestRun_FanoutStateShowsActiveAgentsDuringWorktreePrep(t *testing.T) {
+	env := newTestEnv(t)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	env.SetStartTime(start)
+	cfg := fanoutConfig()
+
+	var mu sync.Mutex
+	var runCalls []activities.RunAgentInput
+	env.OnActivity(activities.PrepareWorktreeActivity, anyArg, anyArg).
+		After(time.Minute).
+		Return(func(_ context.Context, in activities.PrepareWorktreeInput) (activities.PrepareWorktreeOutput, error) {
+			return activities.PrepareWorktreeOutput{
+				Path:   fmt.Sprintf("%s/.tbot/worktrees/%s/%s", in.RepoPath, in.ShortRunID, in.Agent),
+				Branch: fmt.Sprintf("tbot/%s/%s", in.ShortRunID, in.Agent),
+			}, nil
+		})
+	env.OnActivity(activities.CleanupWorktreesActivity, anyArg, anyArg).Return(fakeCleanupWorktrees(&mu, &[]activities.CleanupWorktreesInput{}, nil))
+	env.OnActivity(activities.RunAgentActivity, anyArg, anyArg).
+		After(5 * time.Minute).
+		Return(recordingRunAgent(&mu, &runCalls))
+	env.OnActivity(activities.ValidateOutputActivity, anyArg, anyArg).Return(scriptedValidate(t, script{
+		rawPath("coder", 0):    {Valid: true, Envelope: config.Envelope{Status: config.StatusCompleted, Message: "done"}},
+		rawPath("linter", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "lint clean"}},
+		rawPath("tester", 0):   {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}},
+		rawPath("reviewer", 0): {Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "approved"}},
+	}))
+
+	// Timeline: coder's prep 0-1m, coder's run 1-6m, then the branch preps run
+	// sequentially 6-7m (linter) and 7-8m (tester). +6m30s is inside linter's
+	// prep — after the fan-out edge resolved, before any branch CLI started.
+	env.RegisterDelayedCallback(func() {
+		st := mustGetState(t, env)
+		if len(st.ActiveAgents) != 2 || st.ActiveAgents[0] != "linter" || st.ActiveAgents[1] != "tester" {
+			t.Errorf("State.ActiveAgents during branch worktree prep = %v, want [linter tester]", st.ActiveAgents)
+		}
+		if st.CurrentAgent != "coder" {
+			t.Errorf("State.CurrentAgent during branch worktree prep = %q, want the fan-out source %q", st.CurrentAgent, "coder")
+		}
+	}, 6*time.Minute+30*time.Second)
+
+	env.ExecuteWorkflow(workflow.Run, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: "/repo"})
+
+	result := mustGetResult(t, env)
+	if result.Outcome != workflow.OutcomeCompleted || result.FinalAgent != "reviewer" {
+		t.Fatalf("result = %+v, want Outcome=COMPLETED FinalAgent=reviewer", result)
+	}
+}
+
 // TestRun_FanoutTier1ActivityErrorDrainsSiblings covers failure tier 1: a
 // branch whose RunAgent activity fails outright still lets its siblings run to
 // completion, the join never runs, and all N outcomes are recorded.
@@ -1031,19 +1142,49 @@ func TestRun_FanoutSnapshotDoesNotAliasBranches(t *testing.T) {
 	}
 }
 
-// twoRoundFanoutHistory builds the synthetic history of a full fan-out run of
+// fanoutHistoryOpts selects which recorded execution fanoutReplayHistory
+// models. The zero value is the simplest one: no worktrees, branches
+// completing in declared order.
+type fanoutHistoryOpts struct {
+	// testerCompletesFirst swaps each parallel pair's completion events —
+	// the history a real run records when branch[1] finishes before
+	// branch[0]. The engine's declared-order collection must be indifferent
+	// to it: completion order reaching a decision is exactly the replay bug
+	// this feature must not have.
+	testerCompletesFirst bool
+	// repoPath, when non-empty, models a run with worktrees enabled, so the
+	// history carries the interleaved PrepareWorktree activities (source,
+	// then each branch sequentially pre-fork, then the join) and the final
+	// CleanupWorktrees.
+	repoPath string
+}
+
+// fanoutReplayHistory builds the synthetic history of a full fan-out run of
 // workflow.Run: coder, the two branches in parallel, then the reviewer join.
 // It is the only way to exercise the real replay path (the test environment
 // records no history at all), and it is what proves the coroutines schedule
 // their activities in a fixed order.
-func fanoutReplayHistory(t *testing.T, cfg config.Config) *historypb.History {
+func fanoutReplayHistory(t *testing.T, cfg config.Config, opts fanoutHistoryOpts) *historypb.History {
 	t.Helper()
 
 	b := newHistoryBuilder(t)
-	b.workflowStarted("Run", mustPayloads(t, workflow.RunInput{Config: cfg, Task: "build the thing"}))
+	b.workflowStarted("Run", mustPayloads(t, workflow.RunInput{Config: cfg, Task: "build the thing", RepoPath: opts.repoPath}))
 	b.workflowTask()
 
+	prep := func(agent string) {
+		if opts.repoPath == "" {
+			return
+		}
+		p := b.activityScheduled(activities.PrepareWorktreeActivity)
+		b.activityCompleted(p, mustPayloads(t, activities.PrepareWorktreeOutput{
+			Path:   opts.repoPath + "/.tbot/worktrees/x/" + agent,
+			Branch: "tbot/x/" + agent,
+		}))
+		b.workflowTask()
+	}
+
 	turn := func(agent string, invocation int, env config.Envelope) {
+		prep(agent)
 		run := b.activityScheduled(activities.RunAgentActivity)
 		b.activityCompleted(run, mustPayloads(t, activities.RunAgentOutput{RawPath: rawPath(agent, invocation)}))
 		b.workflowTask()
@@ -1055,30 +1196,49 @@ func fanoutReplayHistory(t *testing.T, cfg config.Config) *historypb.History {
 		b.workflowTask()
 	}
 
+	// pair is one step of the parallel phase: both coroutines schedule the
+	// same activity type in the same workflow task (creation order is fixed:
+	// linter first), and the completions land in whichever order opts says.
+	pair := func(activityType string, linterOut, testerOut any) {
+		l := b.activityScheduled(activityType)
+		x := b.activityScheduled(activityType)
+		if opts.testerCompletesFirst {
+			b.activityCompleted(x, mustPayloads(t, testerOut))
+			b.activityCompleted(l, mustPayloads(t, linterOut))
+		} else {
+			b.activityCompleted(l, mustPayloads(t, linterOut))
+			b.activityCompleted(x, mustPayloads(t, testerOut))
+		}
+		b.workflowTask()
+	}
+
 	turn("coder", 0, config.Envelope{Status: config.StatusCompleted, Message: "done"})
+
+	// The branch worktrees are prepared sequentially, in the parent, in
+	// declared order, before the fork.
+	prep("linter")
+	prep("tester")
 
 	// The fork: both coroutines are created in declared order and each
 	// schedules its RunAgent before the parent blocks, so both scheduled
 	// events belong to the same workflow task.
-	linterRun := b.activityScheduled(activities.RunAgentActivity)
-	testerRun := b.activityScheduled(activities.RunAgentActivity)
-	b.activityCompleted(linterRun, mustPayloads(t, activities.RunAgentOutput{RawPath: rawPath("linter", 0)}))
-	b.activityCompleted(testerRun, mustPayloads(t, activities.RunAgentOutput{RawPath: rawPath("tester", 0)}))
-	b.workflowTask()
-
-	linterVal := b.activityScheduled(activities.ValidateOutputActivity)
-	testerVal := b.activityScheduled(activities.ValidateOutputActivity)
-	b.activityCompleted(linterVal, mustPayloads(t, activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "lint clean"}}))
-	b.activityCompleted(testerVal, mustPayloads(t, activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}}))
-	b.workflowTask()
-
-	linterPub := b.activityScheduled(activities.PublishArtifactActivity)
-	testerPub := b.activityScheduled(activities.PublishArtifactActivity)
-	b.activityCompleted(linterPub, mustPayloads(t, activities.PublishArtifactOutput{}))
-	b.activityCompleted(testerPub, mustPayloads(t, activities.PublishArtifactOutput{}))
-	b.workflowTask()
+	pair(activities.RunAgentActivity,
+		activities.RunAgentOutput{RawPath: rawPath("linter", 0)},
+		activities.RunAgentOutput{RawPath: rawPath("tester", 0)})
+	pair(activities.ValidateOutputActivity,
+		activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "lint clean"}},
+		activities.ValidateOutputResult{Valid: true, Envelope: config.Envelope{Status: config.StatusTested, Message: "tests pass"}})
+	pair(activities.PublishArtifactActivity,
+		activities.PublishArtifactOutput{},
+		activities.PublishArtifactOutput{})
 
 	turn("reviewer", 0, config.Envelope{Status: config.StatusTested, Message: "approved"})
+
+	if opts.repoPath != "" {
+		c := b.activityScheduled(activities.CleanupWorktreesActivity)
+		b.activityCompleted(c, mustPayloads(t, nil))
+		b.workflowTask()
+	}
 
 	b.workflowCompleted(mustPayloads(t, workflow.RunResult{
 		Outcome:     workflow.OutcomeCompleted,
@@ -1091,13 +1251,26 @@ func fanoutReplayHistory(t *testing.T, cfg config.Config) *historypb.History {
 
 // TestReplay_Fanout is the determinism gate for the feature: the fan-out
 // engine must produce exactly the same commands, in the same order, when
-// replayed against a recorded history.
+// replayed against a recorded history — including the histories a run records
+// when a branch finishes out of declared order, and when worktrees put the
+// sequential PrepareWorktree calls and the interleaved branch activities into
+// history.
 func TestReplay_Fanout(t *testing.T) {
-	replayer := worker.NewWorkflowReplayer()
-	replayer.RegisterWorkflowWithOptions(workflow.Run, sdkworkflow.RegisterOptions{Name: "Run"})
+	cases := map[string]fanoutHistoryOpts{
+		"declared completion order":         {},
+		"tester completes first":            {testerCompletesFirst: true},
+		"worktrees":                         {repoPath: "/repo"},
+		"worktrees, tester completes first": {repoPath: "/repo", testerCompletesFirst: true},
+	}
+	for name, opts := range cases {
+		t.Run(name, func(t *testing.T) {
+			replayer := worker.NewWorkflowReplayer()
+			replayer.RegisterWorkflowWithOptions(workflow.Run, sdkworkflow.RegisterOptions{Name: "Run"})
 
-	if err := replayer.ReplayWorkflowHistory(nil, fanoutReplayHistory(t, fanoutConfig())); err != nil {
-		t.Fatalf("ReplayWorkflowHistory: %v", err)
+			if err := replayer.ReplayWorkflowHistory(nil, fanoutReplayHistory(t, fanoutConfig(), opts)); err != nil {
+				t.Fatalf("ReplayWorkflowHistory: %v", err)
+			}
+		})
 	}
 }
 
